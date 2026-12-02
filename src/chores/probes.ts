@@ -506,6 +506,22 @@ const parseBundle = (stdout: string): ProbeFacts | undefined => {
 const JSCPD_DIR = `/tmp/intentic-chore-jscpd`;
 // Stryker's own default json-report path, not configurable per run; read from the repo dir the probe runs in.
 const MUTATION_REPORT = `reports/mutation/mutation.json`;
+// Stryker's working directory, set here rather than by the repo's config so a run's leftovers are always found: under
+// `inPlace` it holds the original of every file Stryker rewrote in the owner's own tree, and only Stryker's own exit
+// puts them back. A run killed outright (SIGKILL, a container stop) leaves them there and the tree changed, and the
+// next run would back up the changed files as originals, stacking the damage; on 2026-12-02 four runs left 12,956
+// files changed this way. One directory per repo, named by its path.
+const MUTATION_TMP = `/tmp/intentic-chore-stryker$(pwd | tr / -)`;
+// Stryker's own output, kept rather than discarded so a run that leaves no report says why.
+const MUTATION_LOG = `${MUTATION_TMP}.log`;
+// Refuses while an earlier run's backup is there, removes any older report so a run that wrote none can't pass off
+// the last one as its own, and on no report ends non-zero with the log's tail, which the runner records as the reason.
+const MUTATION_COMMAND =
+    `if ls -d "${MUTATION_TMP}"/backup-* >/dev/null 2>&1; then ` +
+    `echo "an earlier Stryker run ended before putting this repo's files back: the originals of what it changed are in ${MUTATION_TMP}" >&2; exit 1; fi; ` +
+    `rm -f ${MUTATION_REPORT}; ` +
+    `pnpm exec stryker run --reporters json --incremental --tempDirName "${MUTATION_TMP}" >"${MUTATION_LOG}" 2>&1; code=$?; ` +
+    `cat ${MUTATION_REPORT} 2>/dev/null || { echo "stryker exited $code without a report: $(tail -c 300 "${MUTATION_LOG}")" >&2; exit 1; }`;
 
 export const PROBES: readonly ProbeSpec[] = [
     {
@@ -575,8 +591,9 @@ export const PROBES: readonly ProbeSpec[] = [
         // Config presence means the repo opted in, not just having Stryker; must use the repo's own stryker, not `dlx`.
         available: `{ test -f stryker.conf.mjs || test -f stryker.conf.json; } && pnpm exec stryker --version >/dev/null 2>&1`,
         unavailable: `no stryker config in this repo`,
-        // `|| true`: Stryker exits non-zero under its own score threshold; the parser decides if the run was valid.
-        command: `pnpm exec stryker run --reporters json --incremental >/dev/null 2>&1 || true; cat ${MUTATION_REPORT} 2>/dev/null`,
+        // Stryker's exit code is not the verdict, since it exits non-zero under its own score threshold: the report is,
+        // and the parser decides if the run was valid.
+        command: MUTATION_COMMAND,
         parse: parseMutation,
     },
     {
