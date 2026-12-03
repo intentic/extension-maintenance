@@ -506,22 +506,60 @@ const parseBundle = (stdout: string): ProbeFacts | undefined => {
 const JSCPD_DIR = `/tmp/intentic-chore-jscpd`;
 // Stryker's own default json-report path, not configurable per run; read from the repo dir the probe runs in.
 const MUTATION_REPORT = `reports/mutation/mutation.json`;
-// Stryker's working directory, set here rather than by the repo's config so a run's leftovers are always found: under
-// `inPlace` it holds the original of every file Stryker rewrote in the owner's own tree, and only Stryker's own exit
-// puts them back. A run killed outright (SIGKILL, a container stop) leaves them there and the tree changed, and the
-// next run would back up the changed files as originals, stacking the damage; on 2026-12-02 four runs left 12,956
-// files changed this way. One directory per repo, named by its path.
-const MUTATION_TMP = `/tmp/intentic-chore-stryker$(pwd | tr / -)`;
-// Stryker's own output, kept rather than discarded so a run that leaves no report says why.
-const MUTATION_LOG = `${MUTATION_TMP}.log`;
-// Refuses while an earlier run's backup is there, removes any older report so a run that wrote none can't pass off
-// the last one as its own, and on no report ends non-zero with the log's tail, which the runner records as the reason.
-const MUTATION_COMMAND =
-    `if ls -d "${MUTATION_TMP}"/backup-* >/dev/null 2>&1; then ` +
-    `echo "an earlier Stryker run ended before putting this repo's files back: the originals of what it changed are in ${MUTATION_TMP}" >&2; exit 1; fi; ` +
-    `rm -f ${MUTATION_REPORT}; ` +
-    `pnpm exec stryker run --reporters json --incremental --tempDirName "${MUTATION_TMP}" >"${MUTATION_LOG}" 2>&1; code=$?; ` +
-    `cat ${MUTATION_REPORT} 2>/dev/null || { echo "stryker exited $code without a report: $(tail -c 300 "${MUTATION_LOG}")" >&2; exit 1; }`;
+// The runner's hard deadline for a mutation run; past it the daemon ends the whole process group, SIGKILL after a
+// 3-second grace.
+const MUTATION_TIMEOUT_MS = 90 * 60_000;
+// Stryker's own deadline, inside the runner's: a SIGTERM that Stryker answers by putting back what it rewrote under
+// `inPlace` before it exits, which the runner's 3-second grace does not reliably leave time for. The 15 minutes between
+// the two cover a wait for the heavy-command queue (up to 10) and the restore.
+const STRYKER_DEADLINE_SECONDS = (MUTATION_TIMEOUT_MS - 15 * 60_000) / 1000;
+// The mark of Stryker's instrumentation in a file it rewrote: every mutant is switched by a call to it.
+export const STRYKER_MARKER = `stryMutAct_`;
+
+// The mutation run, as a shell script:
+// - Stryker's working directory is set here rather than by the repo's config, so a run's leftovers are always found: one
+//   directory per repo, named by its path. Under `inPlace` it holds a `backup-*` folder with the original of every file
+//   Stryker rewrote in the owner's own tree, and only Stryker's own exit puts them back. A run killed outright (SIGKILL,
+//   a container stop) leaves the tree changed, and the next run would back up the changed files as originals, stacking
+//   the damage: on 2026-12-02 four runs left 12,956 files changed, and on 2026-12-03 two left 15 instrumented twice.
+// - So first it puts back what an earlier run left: a backed-up file goes back only while the tree's copy still carries
+//   Stryker's code and the backup does not, so an owner's later edit is never overwritten and a stacked backup is never
+//   restored. The clean backups go first, in a pass of their own, since the folders' order says nothing about which run
+//   was first; then a stacked backup whose file is clean again is dropped, and one whose file is still instrumented
+//   stops the run for a person. A backup the tree no longer needs is dropped, and an empty backup folder (a run that
+//   ended and restored, but failed) is removed.
+// - A lock keeps two runs in one repo from restoring under each other; it goes with the shell that held it, however it
+//   ends. A killed copy-mode run's `sandbox-*` folder holds no original, so it is cleared rather than left in /tmp.
+// - It removes any older report so a run that wrote none can't pass off the last one as its own, runs Stryker's own
+//   binary directly so the deadline's SIGTERM reaches Stryker and not a pnpm wrapper, keeps Stryker's output in a log,
+//   and on no report ends non-zero with the log's tail, which the runner records as the reason.
+const MUTATION_COMMAND = [
+    `tmp="/tmp/intentic-chore-stryker$(pwd | tr / -)"; log="$tmp.log"; : >"$log"`,
+    `exec 9>"$tmp.lock"; flock -n 9 || { echo "another mutation run is in progress in this repo" >&2; exit 1; }`,
+    `for pass in originals stacked; do`,
+    `  for backup in "$tmp"/backup-*; do`,
+    `    [ -d "$backup" ] || continue`,
+    `    (cd "$backup" && find . -type f) | while IFS= read -r file; do`,
+    `      file=\${file#./}`,
+    `      if grep -q ${STRYKER_MARKER} "$backup/$file"; then kind=stacked; else kind=originals; fi`,
+    `      [ "$kind" = "$pass" ] || continue`,
+    `      if [ -f "$file" ] && grep -q ${STRYKER_MARKER} "$file"; then`,
+    `        [ "$pass" = stacked ] || { mv -f "$backup/$file" "$file" && echo "put back $file, which an earlier Stryker run left instrumented" >>"$log"; }`,
+    `      else rm -f "$backup/$file"; fi`,
+    `    done`,
+    `  done`,
+    `done`,
+    `for backup in "$tmp"/backup-*; do`,
+    `  [ ! -d "$backup" ] || [ -n "$(find "$backup" -type f | head -n 1)" ] || rm -rf "$backup"`,
+    `done`,
+    `if ls -d "$tmp"/backup-* >/dev/null 2>&1; then`,
+    `  echo "an earlier Stryker run left these files changed, and its backups of them are Stryker's code too, so nothing was put back: $(cd "$tmp" && find backup-* -type f | sed 's|^backup-[^/]*/||' | sort -u | tr '\\n' ' ')(backups in $tmp)" >&2; exit 1`,
+    `fi`,
+    `rm -rf "$tmp"/sandbox-* ${MUTATION_REPORT}`,
+    `timeout --foreground -k 60 ${STRYKER_DEADLINE_SECONDS} "$(pnpm bin)/stryker" run --reporters json --incremental --tempDirName "$tmp" >>"$log" 2>&1; code=$?`,
+    `[ "$code" -ne 124 ] || echo "Stryker reached its ${STRYKER_DEADLINE_SECONDS / 60}-minute deadline and was stopped" >>"$log"`,
+    `cat ${MUTATION_REPORT} 2>/dev/null || { echo "stryker exited $code without a report: $(tail -c 300 "$log")" >&2; exit 1; }`,
+].join(`\n`);
 
 export const PROBES: readonly ProbeSpec[] = [
     {
@@ -587,7 +625,7 @@ export const PROBES: readonly ProbeSpec[] = [
         // `--incremental` reruns only changed mutants; the 30-day TTL targets that costly first full run.
         tier: 2,
         ttlMs: 30 * DAY_MS,
-        timeoutMs: 90 * 60_000,
+        timeoutMs: MUTATION_TIMEOUT_MS,
         // Config presence means the repo opted in, not just having Stryker; must use the repo's own stryker, not `dlx`.
         available: `{ test -f stryker.conf.mjs || test -f stryker.conf.json; } && pnpm exec stryker --version >/dev/null 2>&1`,
         unavailable: `no stryker config in this repo`,

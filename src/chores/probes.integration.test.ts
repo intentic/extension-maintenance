@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { choreById } from "./chores.ts";
@@ -364,6 +364,123 @@ describe(`mutation`, () => {
     test(`survives a malformed mutant without losing the rest of the file's numbers`, () => {
         const facts = parse(`mutation`, report(mutant(`Killed`), { nonsense: true }, mutant(`Survived`)));
         expect(facts).toMatchObject({ mutation: { killed: 1, survived: 1, inconclusive: 1 } });
+    });
+});
+
+// The mutation command run for real, against a fake Stryker: what is under test is the shell that puts back what a
+// killed run left in the owner's tree (2026-12-02, 2026-12-03), not Stryker.
+describe(`the mutation command after a run that was killed`, () => {
+    const roots: string[] = [];
+    afterEach(() => {
+        for (const root of roots.splice(0)) {
+            rmSync(root, { recursive: true, force: true });
+            for (const suffix of [``, `.log`, `.lock`]) {
+                rmSync(`${workDir(root)}${suffix}`, { recursive: true, force: true });
+            }
+        }
+    });
+
+    // Where the command keeps Stryker's working directory for the repo at `root`, as its shell names it.
+    const workDir = (root: string) => `/tmp/intentic-chore-stryker${root.replaceAll(`/`, `-`)}`;
+    const INSTRUMENTED = `function stryNS_9fa48() {}\nif (stryMutAct_9fa48("1")) {} else { run(); }\n`;
+    const REPORT = JSON.stringify({ schemaVersion: `2.0`, files: {} });
+    // Records how it was called and what `src/a.ts` held when it started; `STRYKER_EXIT` makes it end without a report.
+    const FAKE_STRYKER = `#!/bin/sh
+echo "$*" > .stryker-args
+cat src/a.ts > .stryker-saw 2>/dev/null
+[ -z "$STRYKER_EXIT" ] || { echo "the fake's last words"; exit "$STRYKER_EXIT"; }
+mkdir -p reports/mutation && printf '%s' '${REPORT}' > reports/mutation/mutation.json
+`;
+    const FAKE_PNPM = `#!/bin/sh\n[ "$1" = bin ] && echo "$PWD/node_modules/.bin"\n`;
+
+    // `files` in the repo, `backups` in the command's working directory as Stryker lays them out (backup-*/<path>).
+    const repo = (files: Record<string, string>, backups: Record<string, string> = {}): string => {
+        const root = mkdtempSync(join(tmpdir(), `probe-mutation-`));
+        roots.push(root);
+        const all = { ...files, "bin/pnpm": FAKE_PNPM, "node_modules/.bin/stryker": FAKE_STRYKER };
+        for (const [path, text] of Object.entries(all)) {
+            mkdirSync(dirname(join(root, path)), { recursive: true });
+            writeFileSync(join(root, path), text);
+        }
+        for (const [path, text] of Object.entries(backups)) {
+            mkdirSync(dirname(join(workDir(root), path)), { recursive: true });
+            if (!path.endsWith(`/`)) {
+                writeFileSync(join(workDir(root), path), text);
+            }
+        }
+        chmodSync(join(root, `bin/pnpm`), 0o755);
+        chmodSync(join(root, `node_modules/.bin/stryker`), 0o755);
+        return root;
+    };
+
+    const run = (root: string, env: Record<string, string> = {}, wrap = (command: string) => [`-c`, command]) =>
+        execFileSync(`sh`, wrap(probeSpec(`mutation`).command), {
+            cwd: root,
+            encoding: `utf8`,
+            stdio: [`ignore`, `pipe`, `pipe`],
+            env: { ...process.env, ...env, PATH: `${join(root, `bin`)}:${process.env[`PATH`] ?? ``}` },
+        });
+    const read = (path: string) => readFileSync(path, `utf8`);
+    const stderrOf = (fn: () => unknown): string => {
+        try {
+            fn();
+        } catch (error) {
+            return String((error as { stderr?: string }).stderr);
+        }
+        throw new Error(`the command succeeded`);
+    };
+
+    test(`puts back the originals, keeps an owner's later edit, drops a stacked backup, then measures`, () => {
+        // As on 2026-12-03: the first killed run's backup holds the originals; the second backed up the already
+        // instrumented file. Its folder sorts first, so the order of the folders can't be what decides.
+        const root = repo(
+            { "src/a.ts": INSTRUMENTED, "src/b.ts": `owner's edit\n` },
+            {
+                "backup-a/src/a.ts": `stacked: ${INSTRUMENTED}`,
+                "backup-z/src/a.ts": `original a\n`,
+                "backup-z/src/b.ts": `original b\n`,
+            },
+        );
+
+        expect(probeSpec(`mutation`).parse(run(root))).toMatchObject({ id: `mutation`, mutation: { score: 100 } });
+        expect(read(join(root, `src/a.ts`))).toBe(`original a\n`);
+        expect(read(join(root, `.stryker-saw`))).toBe(`original a\n`);
+        expect(read(join(root, `src/b.ts`))).toBe(`owner's edit\n`);
+        expect(readdirSync(workDir(root)).filter((name) => name.startsWith(`backup-`))).toEqual([]);
+        expect(read(`${workDir(root)}.log`)).toContain(`put back src/a.ts`);
+    });
+
+    test(`stops for a person when the only backup of an instrumented file is instrumented too`, () => {
+        const root = repo({ "src/a.ts": INSTRUMENTED }, { "backup-x/src/a.ts": INSTRUMENTED });
+
+        expect(stderrOf(() => run(root))).toContain(`nothing was put back: src/a.ts`);
+        expect(read(join(root, `src/a.ts`))).toBe(INSTRUMENTED);
+        expect(existsSync(join(workDir(root), `backup-x/src/a.ts`))).toBe(true);
+        expect(existsSync(join(root, `.stryker-args`))).toBe(false);
+    });
+
+    test(`an empty backup folder, left by a run that restored and failed, does not stop the next`, () => {
+        const root = repo({ "src/a.ts": `clean\n` }, { "backup-e/": `` });
+
+        expect(probeSpec(`mutation`).parse(run(root))).toMatchObject({ id: `mutation` });
+        expect(existsSync(join(workDir(root), `backup-e`))).toBe(false);
+        expect(read(join(root, `.stryker-args`)).trim()).toBe(`run --reporters json --incremental --tempDirName ${workDir(root)}`);
+    });
+
+    test(`a run that leaves no report fails with Stryker's last words, and a deadline says so`, () => {
+        const root = repo({ "src/a.ts": `clean\n` });
+
+        expect(stderrOf(() => run(root, { STRYKER_EXIT: `2` }))).toContain(`stryker exited 2 without a report: the fake's last words`);
+        expect(stderrOf(() => run(root, { STRYKER_EXIT: `124` }))).toContain(`minute deadline and was stopped`);
+    });
+
+    test(`refuses while another run in the same repo holds the lock`, () => {
+        const root = repo({ "src/a.ts": INSTRUMENTED }, { "backup-z/src/a.ts": `original a\n` });
+        const lock = `${workDir(root)}.lock`;
+
+        const stderr = stderrOf(() => run(root, { PROBE: probeSpec(`mutation`).command }, () => [`-c`, `flock "${lock}" sh -c "$PROBE"`]));
+        expect(stderr).toContain(`another mutation run is in progress`);
+        expect(read(join(root, `src/a.ts`))).toBe(INSTRUMENTED);
     });
 });
 

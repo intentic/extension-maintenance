@@ -5936,6 +5936,37 @@ var parseBundle = (stdout) => {
 	};
 };
 var JSCPD_DIR$1 = `/tmp/intentic-chore-jscpd`;
+var MUTATION_REPORT = `reports/mutation/mutation.json`;
+var MUTATION_TIMEOUT_MS = 54e5;
+var STRYKER_DEADLINE_SECONDS = 4500;
+var STRYKER_MARKER = `stryMutAct_`;
+var MUTATION_COMMAND = [
+	`tmp="/tmp/intentic-chore-stryker$(pwd | tr / -)"; log="$tmp.log"; : >"$log"`,
+	`exec 9>"$tmp.lock"; flock -n 9 || { echo "another mutation run is in progress in this repo" >&2; exit 1; }`,
+	`for pass in originals stacked; do`,
+	`  for backup in "$tmp"/backup-*; do`,
+	`    [ -d "$backup" ] || continue`,
+	`    (cd "$backup" && find . -type f) | while IFS= read -r file; do`,
+	`      file=\${file#./}`,
+	`      if grep -q ${STRYKER_MARKER} "$backup/$file"; then kind=stacked; else kind=originals; fi`,
+	`      [ "$kind" = "$pass" ] || continue`,
+	`      if [ -f "$file" ] && grep -q ${STRYKER_MARKER} "$file"; then`,
+	`        [ "$pass" = stacked ] || { mv -f "$backup/$file" "$file" && echo "put back $file, which an earlier Stryker run left instrumented" >>"$log"; }`,
+	`      else rm -f "$backup/$file"; fi`,
+	`    done`,
+	`  done`,
+	`done`,
+	`for backup in "$tmp"/backup-*; do`,
+	`  [ ! -d "$backup" ] || [ -n "$(find "$backup" -type f | head -n 1)" ] || rm -rf "$backup"`,
+	`done`,
+	`if ls -d "$tmp"/backup-* >/dev/null 2>&1; then`,
+	`  echo "an earlier Stryker run left these files changed, and its backups of them are Stryker's code too, so nothing was put back: $(cd "$tmp" && find backup-* -type f | sed 's|^backup-[^/]*/||' | sort -u | tr '\\n' ' ')(backups in $tmp)" >&2; exit 1`,
+	`fi`,
+	`rm -rf "$tmp"/sandbox-* ${MUTATION_REPORT}`,
+	`timeout --foreground -k 60 ${STRYKER_DEADLINE_SECONDS} "$(pnpm bin)/stryker" run --reporters json --incremental --tempDirName "$tmp" >>"$log" 2>&1; code=$?`,
+	`[ "$code" -ne 124 ] || echo "Stryker reached its ${STRYKER_DEADLINE_SECONDS / 60}-minute deadline and was stopped" >>"$log"`,
+	`cat ${MUTATION_REPORT} 2>/dev/null || { echo "stryker exited $code without a report: $(tail -c 300 "$log")" >&2; exit 1; }`
+].join(`\n`);
 var PROBES = [
 	{
 		id: `outdated`,
@@ -5991,10 +6022,10 @@ var PROBES = [
 		measures: `how much of the code could break with every test still passing`,
 		tier: 2,
 		ttlMs: 30 * DAY_MS$1,
-		timeoutMs: 54e5,
+		timeoutMs: MUTATION_TIMEOUT_MS,
 		available: `{ test -f stryker.conf.mjs || test -f stryker.conf.json; } && pnpm exec stryker --version >/dev/null 2>&1`,
 		unavailable: `no stryker config in this repo`,
-		command: `pnpm exec stryker run --reporters json --incremental >/dev/null 2>&1 || true; cat reports/mutation/mutation.json 2>/dev/null`,
+		command: MUTATION_COMMAND,
 		parse: parseMutation
 	},
 	{
