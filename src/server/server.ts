@@ -4,6 +4,7 @@ import type { ExtensionServerApi, ServerActivation } from "@intentic/extension-a
 import { z } from "zod";
 import type { MaintenanceServerApi } from "./api.ts";
 import { createProbeRunner, TICK_MS, WARMUP_MS } from "./probe-runner.ts";
+import { createRunPromoter } from "./promoter.ts";
 import { choresRoutes } from "./routes.ts";
 import { sharedChoreSignals } from "./signals.ts";
 import { choresStore } from "./store.ts";
@@ -24,6 +25,10 @@ const FilesFoundSchema = z.object({ files: z.number() });
 // config files does not pass for a codebase.
 const CODE_FILES = `**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue,svelte,astro,py,go,rs,java,kt,kts,swift,rb,php,c,h,cc,cpp,cxx,hpp,cs,scala,dart,lua,sh}`;
 
+// How often finished runs are looked for with no file event to say one landed; a directory read and two small files per
+// recent run.
+const PROMOTE_MS = 5 * 60_000;
+
 export const activateServer = (host: ExtensionServerApi): ServerActivation => {
     // SAFETY: the host this runs in is at least 2.52.0 (`engines.intentic`), whose api carries the members api.ts types
     // ahead of the published SDK.
@@ -43,9 +48,29 @@ export const activateServer = (host: ExtensionServerApi): ServerActivation => {
     });
 
     const signals = sharedChoreSignals({ root: api.workspaceRoot, codeFiles, log: api.log });
-    const files = api.workspace.onDidChangeFiles((paths) => signals.changed(paths));
+    // A chore run's result into the ledger as it lands, whether or not anyone has Maintenance open (promoter.ts).
+    const promoter = createRunPromoter({ root: api.workspaceRoot, store, repos, log: api.log });
+    const promote = (): void => {
+        void promoter.promote().catch((error: unknown) => api.log(`recording finished chore runs failed: ${error instanceof Error ? error.message : String(error)}`));
+    };
+    const files = api.workspace.onDidChangeFiles((paths) => {
+        signals.changed(paths);
+        if (promoter.concerns(paths)) {
+            promote();
+        }
+    });
     const runner = createProbeRunner({ root: api.workspaceRoot, store, exec: api.exec, repos, live: () => live, log: api.log });
     api.routes.mount(choresRoutes({ store, runner, signals, repos, log: api.log, node: process.version }));
+
+    // At once, for a run that finished while this backend was down, then on a backstop for a file event nobody delivered.
+    const promotions = startPeriodic({
+        warmupMs: 0,
+        everyMs: PROMOTE_MS,
+        run: async () => {
+            await promoter.promote();
+        },
+        onError: (error) => api.log(`recording finished chore runs failed: ${error instanceof Error ? error.message : String(error)}`),
+    });
 
     const sweep = startPeriodic({
         warmupMs: WARMUP_MS,
@@ -59,6 +84,7 @@ export const activateServer = (host: ExtensionServerApi): ServerActivation => {
         // A probe already running finishes in the daemon's queue and is recorded by nobody; the next sweep finds it
         // stale and runs it again.
         deactivate: () => {
+            promotions.dispose();
             sweep.dispose();
             files.dispose();
             activity.dispose();

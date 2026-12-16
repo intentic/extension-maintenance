@@ -14048,6 +14048,70 @@ var KIND_ORDER = CHORE_KINDS.map(({ kind }) => kind);
 var CHORES = BOOK.toSorted((left, right) => KIND_ORDER.indexOf(left.kind) - KIND_ORDER.indexOf(right.kind));
 var choreById = (id) => CHORES.find((chore) => chore.id === id);
 //#endregion
+//#region node_modules/.pnpm/@intentic+constants@1.281.0/node_modules/@intentic/constants/dist/index.js
+var STATE_DIR = ".intentic";
+//#endregion
+//#region node_modules/.pnpm/@intentic+sandbox-contract@1.281.0/node_modules/@intentic/sandbox-contract/dist/policy/batch-runs.js
+var CONVERSATION_ID_MAX = 64;
+var batchConversationId = (kind, runId, item) => `${kind.prefix}-${runId}${item === void 0 ? `` : `-${item}`}`.slice(0, CONVERSATION_ID_MAX).replace(/[-_]+$/u, ``);
+var batchRunPrefix = (kind) => `${kind.prefix}-`;
+var batchRunsDir = (kind) => `${STATE_DIR}/${kind.runsDir}`;
+var batchRunDir = (kind, runId) => `${batchRunsDir(kind)}/${runId}`;
+var batchItemDir = (kind, runId, item) => item === void 0 ? batchRunDir(kind, runId) : `${batchRunDir(kind, runId)}/${item}`;
+var batchResultPath = (kind, runId, item) => `${batchItemDir(kind, runId, item)}/result.json`;
+var parseBatchFile = (text, shape) => {
+	try {
+		const parsed = JSON.parse(text);
+		return typeof parsed !== `object` || parsed === null ? void 0 : shape(parsed);
+	} catch {
+		return;
+	}
+};
+//#endregion
+//#region src/runs.ts
+var KIND = {
+	runsDir: `records/chores/runs`,
+	prefix: `mt`,
+	scanRuns: 30
+};
+var RUNS_DIR = batchRunsDir(KIND);
+var SCAN_RUNS = KIND.scanRuns;
+batchRunPrefix(KIND);
+var conversationIdOf = (runId) => batchConversationId(KIND, runId);
+var resultPath = (runId) => batchResultPath(KIND, runId);
+var OUTCOMES = /* @__PURE__ */ new Set([
+	`acted`,
+	`reported`,
+	`clean`
+]);
+var parseManifest = (text) => parseBatchFile(text, (value) => {
+	const manifest = value;
+	const { runId, repo, chore } = manifest;
+	if (typeof runId !== `string` || typeof repo !== `string` || typeof chore !== `string`) return;
+	return {
+		createdAt: 0,
+		digest: ``,
+		headline: ``,
+		conversationId: conversationIdOf(runId),
+		...manifest,
+		runId,
+		repo,
+		chore
+	};
+});
+var parseResult = (text) => parseBatchFile(text, ({ outcome, summary }) => typeof outcome !== `string` || !OUTCOMES.has(outcome) ? void 0 : {
+	outcome,
+	summary: typeof summary === `string` ? summary : ``
+});
+var promotable = (runs, ledger) => {
+	const newest = /* @__PURE__ */ new Map();
+	for (const run of runs) {
+		const key = `${run.manifest.repo}|${run.manifest.chore}`;
+		if (run.result !== void 0 && !run.running && !newest.has(key)) newest.set(key, run);
+	}
+	return [...newest].flatMap(([key, run]) => ledger.has(key) && run.manifest.createdAt > (ledger.get(key) ?? -Infinity) ? [run] : []);
+};
+//#endregion
 //#region src/server/routes.ts
 var REPO_ROOT = `root`;
 var repoDir = (repo) => repo === REPO_ROOT ? `` : repo;
@@ -14114,10 +14178,87 @@ var choresRoutes = (deps) => {
 	};
 };
 //#endregion
+//#region src/server/promoter.ts
+var readText = async (path) => {
+	try {
+		return await readFile(path, `utf8`);
+	} catch {
+		return;
+	}
+};
+var createRunPromoter = (deps) => {
+	const runsDir = join(deps.root, RUNS_DIR);
+	const readRuns = async () => {
+		const dirs = (await readdir(runsDir, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isDirectory()).map((entry) => entry.name).toSorted((left, right) => right.localeCompare(left)).slice(0, SCAN_RUNS);
+		return (await Promise.all(dirs.map(async (dir) => {
+			const text = await readText(join(runsDir, dir, `run.json`));
+			const manifest = text === void 0 ? void 0 : parseManifest(text);
+			if (manifest === void 0) return;
+			const resultText = await readText(join(deps.root, resultPath(manifest.runId)));
+			return {
+				manifest,
+				result: resultText === void 0 ? void 0 : parseResult(resultText),
+				running: false
+			};
+		}))).flatMap((run) => run === void 0 ? [] : [run]).toSorted((left, right) => right.manifest.createdAt - left.manifest.createdAt);
+	};
+	const promote = async () => {
+		const runs = await readRuns();
+		if (!runs.some((run) => run.result !== void 0)) return 0;
+		const repos = /* @__PURE__ */ new Set([REPO_ROOT, ...await deps.repos()]);
+		const ledger = await deps.store.ledger();
+		const rows = /* @__PURE__ */ new Map();
+		for (const { manifest } of runs) if (repos.has(manifest.repo) && choreById(manifest.chore) !== void 0) {
+			const row = ledger.find((entry) => entry.repo === manifest.repo && entry.chore === manifest.chore);
+			rows.set(`${manifest.repo}|${manifest.chore}`, row?.ranAt);
+		}
+		const pending = promotable(runs, rows);
+		for (const run of pending) {
+			if (run.result === void 0) continue;
+			await deps.store.recordLedger({
+				repo: run.manifest.repo,
+				chore: run.manifest.chore,
+				ranAt: run.manifest.createdAt,
+				runId: run.manifest.runId,
+				outcome: run.result.outcome,
+				digest: run.manifest.digest
+			});
+		}
+		if (pending.length > 0) deps.log(`recorded ${pending.length} finished chore run${pending.length === 1 ? `` : `s`} in the ledger`);
+		return pending.length;
+	};
+	let current;
+	let again = false;
+	const promoteOnce = async () => {
+		if (current !== void 0) {
+			again = true;
+			return await current;
+		}
+		current = (async () => {
+			let written = 0;
+			do {
+				again = false;
+				written += await promote();
+			} while (again);
+			return written;
+		})();
+		try {
+			return await current;
+		} finally {
+			current = void 0;
+		}
+	};
+	return {
+		promote: promoteOnce,
+		concerns: (paths) => paths.length === 0 || paths.some((path) => path.startsWith(`${RUNS_DIR}/`) && path.endsWith(`/result.json`))
+	};
+};
+//#endregion
 //#region src/server/server.ts
 var ReposSchema = object({ repos: array(string()) });
 var FilesFoundSchema = object({ files: number() });
 var CODE_FILES = `**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue,svelte,astro,py,go,rs,java,kt,kts,swift,rb,php,c,h,cc,cpp,cxx,hpp,cs,scala,dart,lua,sh}`;
+var PROMOTE_MS = 3e5;
 var activateServer = (host) => {
 	const api = host;
 	const store = choresStore(api.workspaceRoot);
@@ -14140,7 +14281,19 @@ var activateServer = (host) => {
 		codeFiles,
 		log: api.log
 	});
-	const files = api.workspace.onDidChangeFiles((paths) => signals.changed(paths));
+	const promoter = createRunPromoter({
+		root: api.workspaceRoot,
+		store,
+		repos,
+		log: api.log
+	});
+	const promote = () => {
+		promoter.promote().catch((error) => api.log(`recording finished chore runs failed: ${error instanceof Error ? error.message : String(error)}`));
+	};
+	const files = api.workspace.onDidChangeFiles((paths) => {
+		signals.changed(paths);
+		if (promoter.concerns(paths)) promote();
+	});
 	const runner = createProbeRunner({
 		root: api.workspaceRoot,
 		store,
@@ -14157,6 +14310,14 @@ var activateServer = (host) => {
 		log: api.log,
 		node: process.version
 	}));
+	const promotions = startPeriodic({
+		warmupMs: 0,
+		everyMs: PROMOTE_MS,
+		run: async () => {
+			await promoter.promote();
+		},
+		onError: (error) => api.log(`recording finished chore runs failed: ${error instanceof Error ? error.message : String(error)}`)
+	});
 	const sweep = startPeriodic({
 		warmupMs: WARMUP_MS,
 		everyMs: TICK_MS,
@@ -14165,6 +14326,7 @@ var activateServer = (host) => {
 	});
 	api.log(`probes sweep every ${TICK_MS / 6e4} minutes into ${join(api.workspaceRoot, `.intentic`, `records`, `chores`)}`);
 	return { deactivate: () => {
+		promotions.dispose();
 		sweep.dispose();
 		files.dispose();
 		activity.dispose();

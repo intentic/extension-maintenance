@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed } from "vue";
 import { choresRunsQuery } from "./choresQuery";
 import { host } from "./host";
-import { ANY_RUN_PREFIX, conversationIdOf, promotable, reportingClause, type RunManifest, type RunResult, runIdAt, runManifestPath } from "./runs";
+import { ANY_RUN_PREFIX, conversationIdOf, reportingClause, type RunManifest, type RunResult, runIdAt, runManifestPath } from "./runs";
 
 // Chore runs are isolated fleet agents (`POST /agent`, isolated: true), so this extension owns no session machinery;
 // the worktree, status, cost and transcript already exist. Isolation here is a safety measure: an acting chore edits
@@ -66,31 +66,7 @@ export function useRuns() {
         return latest;
     });
 
-    // Turns each chore's newest finished run into its ledger row (`promotable` says which, and why only those). The agent
-    // only writes a file, so promotion works from a closed browser too; `ranAt` is the run's creation time, not now.
-    const promote = async (ledger: ReadonlyMap<string, number | undefined>): Promise<void> => {
-        const pending = promotable(runs.value, ledger);
-        if (pending.length === 0) {
-            return;
-        }
-        await Promise.all(
-            pending.map(async (run) =>
-                api.backend.json(`/ledger`, {
-                    method: `POST`,
-                    headers: { "content-type": `application/json` },
-                    body: JSON.stringify({
-                        repo: run.manifest.repo,
-                        chore: run.manifest.chore,
-                        ranAt: run.manifest.createdAt,
-                        runId: run.manifest.runId,
-                        outcome: run.result?.outcome,
-                        digest: run.manifest.digest,
-                    }),
-                }),
-            ),
-        );
-        await queryClient.invalidateQueries({ queryKey: api.sandbox.key(`maintenance-report`) });
-    };
+    // No promotion here: the backend writes a finished run into the ledger as its result lands (server/promoter.ts).
 
     // Writes the manifest before starting the turn: a turn with no manifest (browser closed mid-request) is an
     // untraceable fleet agent, the unrecoverable failure the wrong order risks.
@@ -147,6 +123,5 @@ export function useRuns() {
         isLoading: runsQuery.isLoading,
         start,
         stop,
-        promote,
     };
 }

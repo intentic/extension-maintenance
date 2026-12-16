@@ -17,9 +17,12 @@ this extension's backend measured rather than by a model's impression.
   bundle size, mutation score) in the background, and the cheap signals on every read (src/server).
 - Assess every chore against the current signals and say which are due.
 - Show the evidence behind a verdict, including for the chores that are clear, and say how old that evidence is.
-- Run a chore as an agent turn, and keep the history of what those runs found. A run is the **Maintenance chores** job
-  the manifest declares (`contributes.modelRoles`, `maintenance-chore`, suggested Medium), which the owner puts on a
-  model setup in Sandbox ▸ Agent ▸ Models; the sandbox's own table held it until 2026-11-26, under the same id.
+- Run a chore as an agent turn, and keep the history of what those runs found. The backend writes a finished run into
+  the ledger as its result lands, whether or not anyone has Maintenance open (src/server/promoter.ts); until 2026-12-16
+  the view did, so a chore finished while it was closed stayed due until someone opened it. A run is the
+  **Maintenance chores** job the manifest declares (`contributes.modelRoles`, `maintenance-chore`, suggested Medium),
+  which the owner puts on a model setup in Sandbox ▸ Agent ▸ Models; the sandbox's own table held it until 2026-11-26,
+  under the same id.
 - Carry a badge for what is due, and let a chore be snoozed without being forgotten.
 
 ## Key files
@@ -29,6 +32,8 @@ this extension's backend measured rather than by a model's impression.
 - [src/server/server.ts](src/server/server.ts): the backend, and what it asks of the daemon.
 - [src/server/probe-runner.ts](src/server/probe-runner.ts): the sweep, one probe at a time, deferring to any live turn.
 - [src/server/store.ts](src/server/store.ts): the probe cache and the ledger, and where they live.
+- [src/server/promoter.ts](src/server/promoter.ts): a finished chore run into the ledger, as its result lands, at
+  activation, and on a five-minute backstop.
 - [src/server/routes.ts](src/server/routes.ts): the three routes the views call.
 - [src/useChores.ts](src/useChores.ts): the book, assessed against the backend's report.
 - [src/runs.ts](src/runs.ts): a chore run's shape and its history.
@@ -41,9 +46,10 @@ this extension's backend measured rather than by a model's impression.
 **The measurements are this extension's own** (2026-11-26). Until then the daemon ran the probes in every sandbox
 (its `chores/` module, gated on this extension's id) and served them as `GET /chores`, `POST /chores/probe` and
 `POST /chores/ledger`. Now the backend (`server`, src/server) does: the views read `GET /report`, ask for one
-measurement again with `POST /probe` and record a verdict or a snooze with `POST /ledger`, through `api.backend`, with
-the bodies the daemon's routes had. The sweep runs every 30 minutes after a 5-minute warm-up, only while no agent turn
-runs, and stops between probes the moment one starts. What it asks of the daemon is declared in the manifest:
+measurement again with `POST /probe` and record a snooze with `POST /ledger`, through `api.backend`, with the bodies
+the daemon's routes had; a finished run's verdict the backend writes itself (src/server/promoter.ts). The sweep runs
+every 30 minutes after a 5-minute warm-up, only while no agent turn runs, and stops between probes the moment one
+starts. What it asks of the daemon is declared in the manifest:
 
 - `permissions.events`: `activity`, whether any agent turn runs.
 - `permissions.exec`: `command` for each probe's "is this tool here?" line, `toolchain` for the measurement itself,

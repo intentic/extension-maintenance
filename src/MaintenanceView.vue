@@ -38,7 +38,7 @@ const { byRepo: allByRepo, error, isPending, measuring, refresh, refreshProbe, s
 // repos(), so the view narrows it itself and says on its chip how many repositories it put out of sight.
 const byRepo = computed(() => allByRepo.value.filter((group) => api.workspace.inProject(group.repo)));
 const projectHidden = computed(() => allByRepo.value.length - byRepo.value.length);
-const { latestByChore, start, promote } = useRuns();
+const { latestByChore, start } = useRuns();
 
 type Filter = "attention" | "all";
 const filter = ref<Filter>(`attention`);
@@ -150,18 +150,8 @@ watch(
     { immediate: true },
 );
 
-// Workspace-wide on purpose (every repository, not only the open project's): a finished run is a ledger fact regardless
-// of what's currently in view. Each chore's row as the ledger holds it, which `promote` only ever moves forward.
-const ledgerRows = computed(
-    () => new Map(allByRepo.value.flatMap((group) => group.verdicts).map((verdict) => [rowKey(verdict), verdict.lastRun?.ranAt] as const)),
-);
-watch(
-    [latestByChore, ledgerRows],
-    () => {
-        void promote(ledgerRows.value);
-    },
-    { immediate: true },
-);
+// A finished run is written into the ledger by the backend as its result lands (server/promoter.ts), whether or not this
+// view is open; it used to be a watch here, which left a chore finished while nobody looked due until somebody did.
 
 // Single failure path for every action; each is a one-click request whose only feedback is that something happened.
 const attempt = async (what: string, action: () => Promise<unknown>): Promise<void> => {
