@@ -243,16 +243,10 @@ watch(
         <template #meta>
             <Icon v-if="liveAgent || busyHere" name="spinner" spin class="shrink-0 text-subtle" />
             <!-- The age label precedes the state badge in reading order. -->
-            <span
-                v-if="answer"
-                :title="answerTitle"
-                class="ui-status-pill flex shrink-0 items-center gap-1 border border-line/60 text-2xs text-subtle"
+            <!-- The tag's sentence case, on the outcome word alone: `capitalize` on the whole mark would reach the date too. -->
+            <StatusBadge v-if="answer" :title="answerTitle" variant="neutral" icon="check-circle" size="xs" class="shrink-0"
+                ><span class="capitalize">{{ answer.outcome }}</span><span class="@lg:inline hidden text-subtle"> {{ freshness(answer.ranAt) }}</span></StatusBadge
             >
-                <Icon name="check-circle" class="text-2xs" />
-                <!-- Lowercases only the outcome word, not the whole mark, or a `freshness` date lowercases too. -->
-                <span class="lowercase">{{ answer.outcome }}</span>
-                <span class="@lg:inline hidden text-subtle/70">{{ freshness(answer.ranAt) }}</span>
-            </span>
             <StatusBadge v-if="status" :variant="status.variant" :label="status.label" size="xs" class="shrink-0" />
         </template>
 
