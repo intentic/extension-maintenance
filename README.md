@@ -21,7 +21,7 @@ this extension's backend measured rather than by a model's impression.
   the ledger as its result lands, whether or not anyone has Maintenance open (src/server/promoter.ts); until 2026-12-16
   the view did, so a chore finished while it was closed stayed due until someone opened it. A run is the
   **Maintenance chores** job the manifest declares (`contributes.modelRoles`, `maintenance-chore`, suggested Medium),
-  which the owner puts on a model setup in Sandbox ▸ Agent ▸ Models; the sandbox's own table held it until 2026-11-26,
+  which the owner puts on a rung of the model ladder in Sandbox ▸ Agent ▸ Jobs; the sandbox's own table held it until 2026-11-26,
   under the same id.
 - Carry a badge for what is due, and let a chore be snoozed without being forgotten.
 
