@@ -185,7 +185,7 @@ const onStart = (verdict: ChoreVerdict, pick: AgentRunChoice | undefined): void 
 
 <template>
     <!-- `scroll="page"`: this body is a report read top-down, not a clamped panel with its own scroller. -->
-    <SplitView title="Maintenance" scroll="page" :scroll-key="`${repo ?? ``}/${filter}`">
+    <SplitView title="Maintenance" width="wide" scroll="page" :scroll-key="`${repo ?? ``}/${filter}`">
         <template #actions>
             <!-- The open project, and the way out of it: the same scope every other area narrows by. -->
             <ProjectChip :project="api.workspace.project()" :hidden="projectHidden" noun="repositories" @clear="api.workspace.setProject(undefined)" />
