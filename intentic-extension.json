@@ -2,6 +2,8 @@
     "$schema": "https://intentic.dev/intentic-extension.schema.json",
     "publisher": "intentic",
     "name": "maintenance",
+    "title": "Maintenance",
+    "description": "Each repository's routine upkeep, decided from evidence",
     "version": "1.0.0",
     "category": "work",
     "icon": "wrench",
