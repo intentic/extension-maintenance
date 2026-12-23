@@ -31,7 +31,7 @@ const pkg = (over: Partial<ChorePackage> = {}): ChorePackage => ({
 
 // A repo where every chore applies by default, so an applicability test only has to toggle the one fact it's about.
 const shape = (over: Partial<ChoreShape> = {}): ChoreShape => ({
-    docs: [`docs/architecture/repo.md`],
+    docs: [`docs/architecture/repo.json`],
     dockerfiles: [`Dockerfile`],
     ci: [`.github/workflows/ci.yml`],
     lockfile: true,

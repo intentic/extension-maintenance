@@ -925,10 +925,11 @@ const documentationDrift = survey({
     description: `Whether what the documents claim is still what the code does, the drift no tool can measure.`,
     diagnosis: `Documentation is trusted in proportion to how recently it was true, and a document that is quietly wrong is worse than a missing one.`,
     goal:
-        `Read this repository's architecture documents against the code they describe. Report every claim that is no longer true, citing the ` +
-        `document line and the file that contradicts it. Prioritise the claims someone would ACT on, where a subsystem lives, what owns ` +
+        `Read this repository's documents (the map in docs/architecture, the guides in docs/guide, the package READMEs) against the code they ` +
+        `describe. Report every claim that is no longer true, citing the document line and the file that contradicts it. Prioritise the claims ` +
+        `someone would ACT on, where a subsystem lives, what owns ` +
         `what, which file to change: over prose that has merely aged. Do not rewrite the documents; produce the list of what is wrong.`,
-    done: `Done when every architecture document has been read and every false claim is listed with both sides cited.`,
+    done: `Done when every document has been read and every false claim is listed with both sides cited.`,
     cadenceDays: 90,
     applies: (signals) => (signals.shape.docs.length > 0 ? undefined : `no architecture documents`),
 });

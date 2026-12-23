@@ -125,11 +125,11 @@ const present = async (repoDir: string, files: readonly string[]): Promise<strin
 };
 
 // Every check is a stat or shallow readdir, cheap enough for a read the rail badge polls. `docs` looks for the
-// repository map itself, not just the directory, since an empty `docs/architecture/` has nothing to gate on.
+// repository map itself (repo.json, or the pages of an older set), since an empty `docs/architecture/` has nothing to gate on.
 export const choreShape = async (repoDir: string, workspaceRoot = false, manifests?: readonly WorkspaceManifest[]): Promise<ChoreShape> => {
     const listed = manifests ?? (await readWorkspaceManifests(repoDir));
     const [docs, dockerfiles, workflows, ciFiles, lockfiles, packageManifest, deps] = await Promise.all([
-        findFiles(join(repoDir, `docs`, `architecture`), (name) => name.endsWith(`.md`)),
+        findFiles(join(repoDir, `docs`, `architecture`), (name) => name === `repo.json` || name.endsWith(`.md`)),
         findFiles(repoDir, isDockerfile, workspaceRoot),
         listDir(join(repoDir, WORKFLOWS_DIR)),
         present(repoDir, CI_FILES),

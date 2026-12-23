@@ -12854,7 +12854,7 @@ var present = async (repoDir, files) => {
 var choreShape = async (repoDir, workspaceRoot = false, manifests) => {
 	const listed = manifests ?? await readWorkspaceManifests(repoDir);
 	const [docs, dockerfiles, workflows, ciFiles, lockfiles, packageManifest, deps] = await Promise.all([
-		findFiles(join(repoDir, `docs`, `architecture`), (name) => name.endsWith(`.md`)),
+		findFiles(join(repoDir, `docs`, `architecture`), (name) => name === `repo.json` || name.endsWith(`.md`)),
 		findFiles(repoDir, isDockerfile, workspaceRoot),
 		listDir(join(repoDir, WORKFLOWS_DIR)),
 		present(repoDir, CI_FILES),
@@ -13976,8 +13976,8 @@ var documentationDrift = survey({
 	icon: `file`,
 	description: `Whether what the documents claim is still what the code does, the drift no tool can measure.`,
 	diagnosis: `Documentation is trusted in proportion to how recently it was true, and a document that is quietly wrong is worse than a missing one.`,
-	goal: "Read this repository's architecture documents against the code they describe. Report every claim that is no longer true, citing the document line and the file that contradicts it. Prioritise the claims someone would ACT on, where a subsystem lives, what owns what, which file to change: over prose that has merely aged. Do not rewrite the documents; produce the list of what is wrong.",
-	done: `Done when every architecture document has been read and every false claim is listed with both sides cited.`,
+	goal: "Read this repository's documents (the map in docs/architecture, the guides in docs/guide, the package READMEs) against the code they describe. Report every claim that is no longer true, citing the document line and the file that contradicts it. Prioritise the claims someone would ACT on, where a subsystem lives, what owns what, which file to change: over prose that has merely aged. Do not rewrite the documents; produce the list of what is wrong.",
+	done: `Done when every document has been read and every false claim is listed with both sides cited.`,
 	cadenceDays: 90,
 	applies: (signals) => signals.shape.docs.length > 0 ? void 0 : `no architecture documents`
 });

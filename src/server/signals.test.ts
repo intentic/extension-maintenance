@@ -71,14 +71,15 @@ describe(`repo shape`, () => {
             ".github/workflows/ci.yml": `on: push`,
             ".github/workflows/release.yaml": `on: tag`,
             // `docs` counts the map (docs/architecture); package READMEs are counted separately by packageSignals.
-            "docs/architecture/repo.md": `# repo`,
+            "docs/architecture/repo.json": `{}`,
+            "docs/architecture/index.json": `{}`,
         });
         const found = await choreShape(dir);
         expect(found.lockfile).toBe(true);
         expect(found.packageManifest).toBe(true);
         expect(found.dockerfiles.toSorted()).toEqual([`Dockerfile`, `_apps/web/web.Dockerfile`]);
         expect(found.ci.toSorted()).toEqual([`.github/workflows/ci.yml`, `.github/workflows/release.yaml`]);
-        expect(found.docs).toEqual([`repo.md`]);
+        expect(found.docs).toEqual([`repo.json`]);
     });
 
     test(`an empty repository rules everything out rather than guessing`, async () => {
