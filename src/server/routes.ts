@@ -40,10 +40,10 @@ const bodyOf = async (request: Request): Promise<unknown> => {
     }
 };
 
-export const choresRoutes = (deps: RoutesDeps) => {
-    const knownRepo = async (repo: string): Promise<boolean> => repo === REPO_ROOT || (await deps.repos()).includes(repo);
-
-    const report = async (): Promise<ChoresReport> => {
+/** Every repo's standing evidence, read once: what the views are served and what a scheduled chore's check decides on. */
+export const choresReport =
+    (deps: RoutesDeps) =>
+    async (): Promise<ChoresReport> => {
         const asked = deps.signals.asked();
         const cache = await deps.store.probes();
         // One repo after another, not all at once: a walk per repo at once would compete with the search box's own.
@@ -59,6 +59,10 @@ export const choresRoutes = (deps: RoutesDeps) => {
             node: deps.node,
         };
     };
+
+export const choresRoutes = (deps: RoutesDeps) => {
+    const knownRepo = async (repo: string): Promise<boolean> => repo === REPO_ROOT || (await deps.repos()).includes(repo);
+    const report = choresReport(deps);
 
     const probe = async (request: Request): Promise<Response> => {
         const parsed = ChoreProbeRequestSchema.safeParse(await bodyOf(request));

@@ -1,5 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { queueOnFile, readTextIfExists, writeFileAtomic } from "@intentic/base/fs";
 import { type ChoreLedgerEntry, ChoreLedgerEntrySchema, type ProbeId, type ProbeResult, ProbeResultSchema } from "../chores/schema.ts";
 
 // The probe cache and the ledger of what was done about each chore: two files under .intentic/records/chores/, the
@@ -27,14 +27,9 @@ const isObject = (value: Json): value is Record<string, Json> => typeof value ==
 // The file's JSON, `undefined` when it does not exist yet; a file that exists but does not parse throws, so nothing
 // writes over it.
 const readRaw = async (path: string): Promise<Json> => {
-    let text: string;
-    try {
-        text = await readFile(path, `utf8`);
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === `ENOENT`) {
-            return undefined;
-        }
-        throw error;
+    const text = await readTextIfExists(path);
+    if (text === undefined) {
+        return undefined;
     }
     try {
         return JSON.parse(text) as Json;
@@ -43,33 +38,20 @@ const readRaw = async (path: string): Promise<Json> => {
     }
 };
 
-// Written whole through a rename, so a reader (the views, a turn's shell) never sees half of it.
-const writeRaw = async (path: string, value: Json): Promise<void> => {
-    await mkdir(dirname(path), { recursive: true });
-    const scratch = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
-    await writeFile(scratch, `${JSON.stringify(value, undefined, 2)}\n`);
-    await rename(scratch, path);
-};
-
-// One file's read-change-write, serialized against every other change to it from this process. `change` answering
-// its input unchanged writes nothing.
-const jsonFile = (path: string) => {
-    let queue: Promise<unknown> = Promise.resolve();
-    return {
-        read: async (): Promise<Json> => await readRaw(path).catch(() => undefined),
-        update: (change: (raw: Json) => Json): Promise<void> => {
-            const next = queue.then(async () => {
-                const raw = await readRaw(path);
-                const changed = change(raw);
-                if (changed !== raw) {
-                    await writeRaw(path, changed);
-                }
-            });
-            queue = next.catch(() => undefined);
-            return next;
-        },
-    };
-};
+// One file's read-change-write, serialized against every other change to it from this process and written whole through
+// a rename, so a reader (the views, a turn's shell) never sees half of it. `change` answering its input unchanged writes
+// nothing.
+const jsonFile = (path: string) => ({
+    read: async (): Promise<Json> => await readRaw(path).catch(() => undefined),
+    update: (change: (raw: Json) => Json): Promise<void> =>
+        queueOnFile(path, async () => {
+            const raw = await readRaw(path);
+            const changed = change(raw);
+            if (changed !== raw) {
+                await writeFileAtomic(path, `${JSON.stringify(changed, undefined, 2)}\n`);
+            }
+        }),
+});
 
 const probesOf = (raw: Json): ProbeCache => {
     if (!isObject(raw)) {

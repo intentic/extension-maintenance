@@ -270,7 +270,6 @@ describe(`knip`, () => {
 describe(`jscpd`, () => {
     test(`the root-scoped command carries the reference-shelf prune argument`, () => {
         expect(probeSpec(`jscpd`).command).toContain(WORKSPACE_ROOT_JSCPD_EXCLUDE_ARG);
-        expect(choreById(`duplication`)?.automation?.guard).toContain(WORKSPACE_ROOT_JSCPD_EXCLUDE_ARG);
     });
 
     test(`takes the percentage of scanned lines and the biggest clones, longest first`, () => {

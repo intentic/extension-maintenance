@@ -1,11 +1,39 @@
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import { chmod, chown, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { setTimeout as setTimeout$1 } from "node:timers/promises";
 //#region \0rolldown/runtime.js
 var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod), cb = null), mod.exports);
 var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
 //#endregion
-//#region node_modules/.pnpm/@intentic+base@1.431.0/node_modules/@intentic/base/dist/async.js
+//#region node_modules/.pnpm/@intentic+base@1.469.0/node_modules/@intentic/base/dist/errors.js
+var errnoCode = (error) => {
+	const code = typeof error === `object` && error !== null ? error.code : void 0;
+	return typeof code === `string` ? code : void 0;
+};
+var isMissing = (error) => {
+	const code = errnoCode(error);
+	return code === `ENOENT` || code === `ENOTDIR`;
+};
+var undefinedIfMissing = (error) => {
+	if (isMissing(error)) return;
+	throw error;
+};
+//#endregion
+//#region node_modules/.pnpm/@intentic+base@1.469.0/node_modules/@intentic/base/dist/async.js
+var keyedLock = () => {
+	const tails = /* @__PURE__ */ new Map();
+	return (key, task) => {
+		const next = (tails.get(key) ?? Promise.resolve()).then(task, task);
+		const tail = next.catch(() => void 0);
+		tails.set(key, tail);
+		tail.then(() => {
+			if (tails.get(key) === tail) tails.delete(key);
+		});
+		return next;
+	};
+};
 var startPeriodic = ({ warmupMs, everyMs, run, signal, onError }) => {
 	const stop = new AbortController();
 	let current;
@@ -74,7 +102,7 @@ var whenAborted = (signal, handler) => {
 	return () => signal.removeEventListener("abort", handler);
 };
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/util.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
 	const numericValues = Object.values(entries).filter((v) => typeof v === "number");
 	return Object.entries(entries).filter(([k, _]) => numericValues.indexOf(+k) === -1).map(([_, v]) => v);
@@ -86,14 +114,22 @@ function jsonStringifyReplacer(_, value) {
 	if (typeof value === "bigint") return value.toString();
 	return value;
 }
-function cached(getter) {
-	return { get value() {
-		{
-			const value = getter();
-			Object.defineProperty(this, "value", { value });
-			return value;
+var Cached = class {
+	constructor(getter) {
+		this._getter = getter;
+		this._value = void 0;
+	}
+	get value() {
+		const getter = this._getter;
+		if (getter !== void 0) {
+			this._value = getter();
+			this._getter = void 0;
 		}
-	} };
+		return this._value;
+	}
+};
+function cached(getter) {
+	return new Cached(getter);
 }
 function nullish(input) {
 	return input === null || input === void 0;
@@ -117,6 +153,58 @@ function assignProp(target, prop, value) {
 		enumerable: true,
 		configurable: true
 	});
+}
+/**
+* Whichever object a def's `shape` currently answers from: the one the caller passed until the first read, the frozen copy after it.
+*
+* Its keys and descriptors read without invoking anything, which is what lets a discriminated union check its discriminator, and the cycle walk read a shape, without resolving a getter that references the schema being constructed. A def that answers `shape` from an accessor of its own has none.
+*/
+function rawShape(def) {
+	const desc = Object.getOwnPropertyDescriptor(def, "shape");
+	return desc?.get ? desc.get.raw : desc?.value;
+}
+function sourceShape(schema) {
+	return rawShape(schema._zod.def) ?? schema._zod.def.shape;
+}
+function deferProp(target, key, getter) {
+	Object.defineProperty(target, key, {
+		get() {
+			const value = getter();
+			assignProp(this, key, value);
+			return value;
+		},
+		enumerable: true,
+		configurable: true
+	});
+}
+function putProp(target, key, value) {
+	if (key in target) assignProp(target, key, value);
+	else target[key] = value;
+}
+/**
+* Copies `keys` of `source`'s shape onto `target`, each value passed through `wrap`.
+*
+* A key the source has resolved is copied through now, so the derived shape states it outright and nothing has to resolve it to learn what it holds. A key the source still defers stays deferred, and reads back through the source's own `shape`, so it resolves once and both shapes get that one schema.
+*/
+function mirrorShape(target, source, keys, wrap) {
+	const raw = sourceShape(source);
+	for (const key of keys) {
+		const desc = Object.getOwnPropertyDescriptor(raw, key);
+		if (!desc.enumerable) continue;
+		if (desc.get) deferProp(target, key, () => {
+			const value = source._zod.def.shape[key];
+			return wrap ? wrap(value, key) : value;
+		});
+		else putProp(target, key, wrap ? wrap(desc.value, key) : desc.value);
+	}
+}
+function mirrorProps(target, source) {
+	for (const key of Reflect.ownKeys(source)) {
+		const desc = Object.getOwnPropertyDescriptor(source, key);
+		if (!desc.enumerable) continue;
+		if (desc.get) deferProp(target, key, () => source[key]);
+		else putProp(target, key, desc.value);
+	}
 }
 function mergeDefs(...defs) {
 	const mergedDescriptors = {};
@@ -208,39 +296,39 @@ var NUMBER_FORMAT_RANGES = /*@__PURE__*/ (() => ({
 	float32: [-34028234663852886e22, 34028234663852886e22],
 	float64: [-Number.MAX_VALUE, Number.MAX_VALUE]
 }))();
+var BIGINT_FORMAT_RANGES = {
+	int64: [/* @__PURE__*/ BigInt("-9223372036854775808"), /* @__PURE__*/ BigInt("9223372036854775807")],
+	uint64: [/* @__PURE__*/ BigInt(0), /* @__PURE__*/ BigInt("18446744073709551615")]
+};
 function pick(schema, mask) {
 	const currDef = schema._zod.def;
 	const checks = currDef.checks;
 	if (checks && checks.length > 0) throw new Error(".pick() cannot be used on object schemas containing refinements");
-	return clone(schema, mergeDefs(schema._zod.def, {
-		get shape() {
-			const newShape = {};
-			for (const key of Reflect.ownKeys(mask)) {
-				if (!Object.prototype.hasOwnProperty.call(currDef.shape, key)) throw new Error(`Unrecognized key: "${String(key)}"`);
-				if (!mask[key]) continue;
-				assignProp(newShape, key, currDef.shape[key]);
-			}
-			assignProp(this, "shape", newShape);
-			return newShape;
-		},
+	const newShape = {};
+	mirrorShape(newShape, schema, maskedKeys(schema, mask));
+	return clone(schema, mergeDefs(currDef, {
+		shape: newShape,
 		checks: []
 	}));
+}
+function maskedKeys(schema, mask) {
+	const raw = sourceShape(schema);
+	const keys = [];
+	for (const key of Reflect.ownKeys(mask)) {
+		if (!Object.getOwnPropertyDescriptor(raw, key)?.enumerable) throw new Error(`Unrecognized key: "${String(key)}"`);
+		if (mask[key]) keys.push(key);
+	}
+	return keys;
 }
 function omit(schema, mask) {
 	const currDef = schema._zod.def;
 	const checks = currDef.checks;
 	if (checks && checks.length > 0) throw new Error(".omit() cannot be used on object schemas containing refinements");
-	return clone(schema, mergeDefs(schema._zod.def, {
-		get shape() {
-			const newShape = { ...schema._zod.def.shape };
-			for (const key of Reflect.ownKeys(mask)) {
-				if (!Object.prototype.hasOwnProperty.call(currDef.shape, key)) throw new Error(`Unrecognized key: "${String(key)}"`);
-				if (!mask[key]) continue;
-				delete newShape[key];
-			}
-			assignProp(this, "shape", newShape);
-			return newShape;
-		},
+	const omitted = new Set(maskedKeys(schema, mask));
+	const newShape = {};
+	mirrorShape(newShape, schema, Reflect.ownKeys(sourceShape(schema)).filter((key) => !omitted.has(key)));
+	return clone(schema, mergeDefs(currDef, {
+		shape: newShape,
 		checks: []
 	}));
 }
@@ -248,41 +336,29 @@ function extend(schema, shape) {
 	if (!isPlainObject(shape)) throw new Error("Invalid input to extend: expected a plain object");
 	const checks = schema._zod.def.checks;
 	if (checks && checks.length > 0) {
-		const existingShape = schema._zod.def.shape;
+		const existingShape = sourceShape(schema);
 		for (const key of Reflect.ownKeys(shape)) if (Object.getOwnPropertyDescriptor(existingShape, key) !== void 0) throw new Error("Cannot overwrite keys on object schemas containing refinements. Use `.safeExtend()` instead.");
 	}
-	return clone(schema, mergeDefs(schema._zod.def, { get shape() {
-		const _shape = {
-			...schema._zod.def.shape,
-			...shape
-		};
-		assignProp(this, "shape", _shape);
-		return _shape;
-	} }));
+	return clone(schema, mergeDefs(schema._zod.def, { shape: extended(schema, shape) }));
+}
+function extended(schema, shape) {
+	const newShape = {};
+	mirrorShape(newShape, schema, Reflect.ownKeys(sourceShape(schema)));
+	mirrorProps(newShape, shape);
+	return newShape;
 }
 function safeExtend(schema, shape) {
 	if (!isPlainObject(shape)) throw new Error("Invalid input to safeExtend: expected a plain object");
-	return clone(schema, mergeDefs(schema._zod.def, { get shape() {
-		const _shape = {
-			...schema._zod.def.shape,
-			...shape
-		};
-		assignProp(this, "shape", _shape);
-		return _shape;
-	} }));
+	return clone(schema, mergeDefs(schema._zod.def, { shape: extended(schema, shape) }));
 }
 function merge(a, b) {
 	if (!b?._zod?.def) throw new Error("Invalid input to merge: expected an object schema. To merge a plain shape, use `.extend()`.");
 	if (a._zod.def.checks?.length) throw new Error(".merge() cannot be used on object schemas containing refinements. Use .safeExtend() instead.");
+	const newShape = {};
+	mirrorShape(newShape, a, Reflect.ownKeys(sourceShape(a)));
+	mirrorShape(newShape, b, Reflect.ownKeys(sourceShape(b)));
 	return clone(a, mergeDefs(a._zod.def, {
-		get shape() {
-			const _shape = {
-				...a._zod.def.shape,
-				...b._zod.def.shape
-			};
-			assignProp(this, "shape", _shape);
-			return _shape;
-		},
+		shape: newShape,
 		get catchall() {
 			return b._zod.def.catchall;
 		},
@@ -292,47 +368,25 @@ function merge(a, b) {
 function partial(Class, schema, mask, name = "partial") {
 	const checks = schema._zod.def.checks;
 	if (checks && checks.length > 0) throw new Error(`.${name}() cannot be used on object schemas containing refinements`);
+	const selected = mask ? new Set(maskedKeys(schema, mask)) : void 0;
+	const newShape = {};
+	mirrorShape(newShape, schema, Reflect.ownKeys(sourceShape(schema)), Class && ((value, key) => selected && !selected.has(key) ? value : new Class({
+		type: "optional",
+		innerType: value
+	})));
 	return clone(schema, mergeDefs(schema._zod.def, {
-		get shape() {
-			const oldShape = schema._zod.def.shape;
-			const shape = { ...oldShape };
-			if (mask) for (const key of Reflect.ownKeys(mask)) {
-				if (!Object.prototype.hasOwnProperty.call(oldShape, key)) throw new Error(`Unrecognized key: "${String(key)}"`);
-				if (!mask[key]) continue;
-				shape[key] = Class ? new Class({
-					type: "optional",
-					innerType: oldShape[key]
-				}) : oldShape[key];
-			}
-			else for (const key of Reflect.ownKeys(oldShape)) shape[key] = Class ? new Class({
-				type: "optional",
-				innerType: oldShape[key]
-			}) : oldShape[key];
-			assignProp(this, "shape", shape);
-			return shape;
-		},
+		shape: newShape,
 		checks: []
 	}));
 }
 function required(Class, schema, mask) {
-	return clone(schema, mergeDefs(schema._zod.def, { get shape() {
-		const oldShape = schema._zod.def.shape;
-		const shape = { ...oldShape };
-		if (mask) for (const key of Reflect.ownKeys(mask)) {
-			if (!Object.prototype.hasOwnProperty.call(shape, key)) throw new Error(`Unrecognized key: "${String(key)}"`);
-			if (!mask[key]) continue;
-			shape[key] = new Class({
-				type: "nonoptional",
-				innerType: oldShape[key]
-			});
-		}
-		else for (const key of Reflect.ownKeys(oldShape)) shape[key] = new Class({
-			type: "nonoptional",
-			innerType: oldShape[key]
-		});
-		assignProp(this, "shape", shape);
-		return shape;
-	} }));
+	const selected = mask ? new Set(maskedKeys(schema, mask)) : void 0;
+	const newShape = {};
+	mirrorShape(newShape, schema, Reflect.ownKeys(sourceShape(schema)), (value, key) => selected && !selected.has(key) ? value : new Class({
+		type: "nonoptional",
+		innerType: value
+	}));
+	return clone(schema, mergeDefs(schema._zod.def, { shape: newShape }));
 }
 function aborted(x, startIndex = 0) {
 	if (x.aborted === true) return true;
@@ -355,6 +409,17 @@ function prefixIssues(path, issues) {
 function unwrapMessage(message) {
 	return typeof message === "string" ? message : message?.message;
 }
+/** The leading size checks of `defChecks` that set an upper bound, each paired with it. */
+function sizeCaps(defChecks) {
+	const caps = [];
+	for (const ch of defChecks ?? []) {
+		const d = ch._zod.def;
+		if (!/_(length|size)$|_equals$/.test(d.check)) break;
+		const max = d.maximum ?? d.length ?? d.size;
+		if (max >= 0) caps.push([max, ch]);
+	}
+	return caps;
+}
 function attachSchema(issues, start, inst) {
 	var _a;
 	for (let i = start; i < issues.length; i++) (_a = issues[i]).schema ?? (_a.schema = inst);
@@ -368,11 +433,15 @@ function finalizeIssue(iss, ctx, config) {
 	}
 	const schemaError = iss.schema !== iss.inst ? iss.schema?._zod.def?.error : void 0;
 	const message = iss.message ? iss.message : unwrapMessage(iss.inst?._zod.def?.error?.(iss)) ?? unwrapMessage(schemaError?.(iss)) ?? unwrapMessage(ctx?.error?.(iss)) ?? unwrapMessage(config.customError?.(iss)) ?? unwrapMessage(config.localeError?.(iss)) ?? "Invalid input";
-	const { inst: _inst, schema: _schema, continue: _continue, input: _input, ...rest } = iss;
-	rest.path ?? (rest.path = []);
-	rest.message = message;
-	if (ctx?.reportInput) rest.input = _input;
-	return rest;
+	const full = {};
+	for (const k of Object.keys(iss)) {
+		if (k === "inst" || k === "schema" || k === "continue" || k === "input" || k === "__proto__") continue;
+		full[k] = iss[k];
+	}
+	full.path ?? (full.path = []);
+	full.message = message;
+	if (ctx?.reportInput) full.input = iss.input;
+	return full;
 }
 var highSurrogate = /[\uD800-\uDBFF]/;
 function codePointLength(str) {
@@ -441,6 +510,23 @@ function own(inst, key, value, enumerable = true) {
 /** Like {@link own}, for a member that was never an own data property and has to stay out of `Object.keys`. */
 function hide(inst, key, value) {
 	return own(inst, key, value, false);
+}
+/** Adds members a table derives from the instance: each builds on first read and shadows as own data, and assignment shadows the same way, as when these were own properties. */
+function derived(computes, table) {
+	for (const key in computes) {
+		const compute = computes[key];
+		Object.defineProperty(table, key, {
+			configurable: true,
+			enumerable: true,
+			get() {
+				return own(this, key, compute(this));
+			},
+			set(value) {
+				own(this, key, value);
+			}
+		});
+	}
+	return table;
 }
 function defineBound(proto, key, fn) {
 	Object.defineProperty(proto, key, {
@@ -550,9 +636,9 @@ function constantCatch(value) {
 	return fn;
 }
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/core.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/core.js
 var _a$1;
-var _zodDesc$1 = {
+var _zodDesc = {
 	value: void 0,
 	enumerable: false
 };
@@ -589,14 +675,13 @@ function $constructor(name, initializer, proto, params) {
 	const initialized = protoMembers && /* @__PURE__ */ new WeakSet();
 	function init(inst, def) {
 		if (!inst._zod) {
-			_zodDesc$1.value = new Internals(def);
+			_zodDesc.value = new Internals(def);
 			try {
-				Object.defineProperty(inst, "_zod", _zodDesc$1);
+				Object.defineProperty(inst, "_zod", _zodDesc);
 			} finally {
-				_zodDesc$1.value = void 0;
+				_zodDesc.value = void 0;
 			}
-		}
-		if (inst._zod.traits.has(name)) return;
+		} else if (inst._zod.traits.has(name)) return;
 		inst._zod.traits.add(name);
 		initializer(inst, def);
 		if (initialized) {
@@ -657,7 +742,7 @@ function config(newConfig) {
 	return globalConfig;
 }
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/errors.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/errors.js
 function _getMessage() {
 	const internals = this._zod;
 	internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -672,10 +757,6 @@ var _messageDesc = {
 	enumerable: true,
 	configurable: true
 };
-var _zodDesc = {
-	value: void 0,
-	enumerable: false
-};
 var _issuesDesc = {
 	value: void 0,
 	enumerable: false
@@ -683,11 +764,8 @@ var _issuesDesc = {
 var _installedToString = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 var initializer$1 = (inst, def) => {
 	inst.name = "$ZodError";
-	_zodDesc.value = inst._zod;
-	Object.defineProperty(inst, "_zod", _zodDesc);
 	_issuesDesc.value = def;
 	Object.defineProperty(inst, "issues", _issuesDesc);
-	_zodDesc.value = void 0;
 	_issuesDesc.value = void 0;
 	Object.defineProperty(inst, "message", _messageDesc);
 	const proto = Object.getPrototypeOf(inst);
@@ -716,7 +794,7 @@ var initializer$1 = (inst, def) => {
 	}
 };
 var $ZodError = $constructor("$ZodError", initializer$1);
-var $ZodRealError = $constructor("$ZodError", initializer$1, void 0, { Parent: Error });
+$constructor("$ZodError", initializer$1, void 0, { Parent: Error });
 /** Get-or-create `obj[key]` as an own data property. A path segment naming an inherited member
 * ("toString", "constructor") would otherwise read through to the prototype, and assigning
 * "__proto__" would hit the setter instead of creating a key. */
@@ -780,7 +858,7 @@ function formatError(error, mapper = (issue) => issue.message) {
 	return fieldErrors;
 }
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/parse.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
 	return {
 		callee: params?.callee ?? callee,
@@ -837,15 +915,30 @@ var _safeParse = (_Err) => (schema, value, _ctx) => {
 		issues: []
 	}, ctx);
 	if (result instanceof Promise) throw new $ZodAsyncError();
-	return result.issues.length ? {
-		success: false,
-		error: new (_Err ?? $ZodError)(result.issues.map((iss) => finalizeIssue(iss, ctx, config())))
-	} : {
+	return result.issues.length ? failure(_Err, result.issues, ctx) : {
 		success: true,
 		data: result.value
 	};
 };
-var safeParse$1 = /* @__PURE__*/ _safeParse($ZodRealError);
+function failure(Err, issues, ctx) {
+	let error;
+	return {
+		success: false,
+		get error() {
+			if (!error) {
+				error = new Err(issues.map((iss) => finalizeIssue(iss, ctx, config())));
+				issues = void 0;
+				ctx = void 0;
+			}
+			return error;
+		},
+		set error(e) {
+			error = e;
+			issues = void 0;
+			ctx = void 0;
+		}
+	};
+}
 var _safeParseAsync = (_Err) => async (schema, value, _ctx) => {
 	const ctx = _ctx ? {
 		..._ctx,
@@ -856,15 +949,61 @@ var _safeParseAsync = (_Err) => async (schema, value, _ctx) => {
 		issues: []
 	}, ctx);
 	if (result instanceof Promise) result = await result;
-	return result.issues.length ? {
-		success: false,
-		error: new _Err(result.issues.map((iss) => finalizeIssue(iss, ctx, config())))
-	} : {
+	return result.issues.length ? failure(_Err, result.issues, ctx) : {
 		success: true,
 		data: result.value
 	};
 };
-var safeParseAsync$1 = /* @__PURE__*/ _safeParseAsync($ZodRealError);
+var COMPILE_INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
+var COMPILE_FALLBACK = /* @__PURE__ */ Symbol.for("zod.compile.fallback");
+var validate = ((schema, value, _ctx) => {
+	const validator = schema._zod.bag.validator;
+	if (validator !== void 0) {
+		if (validator(value) !== COMPILE_INVALID) return true;
+		if (validator.definite === true && _ctx === void 0) return false;
+	}
+	return validateFallback(schema, value, _ctx);
+});
+function validateFallback(schema, value, _ctx) {
+	const ctx = _ctx ? {
+		..._ctx,
+		async: false,
+		abortEarly: true
+	} : {
+		async: false,
+		abortEarly: true
+	};
+	const fallbackRun = schema._zod.bag.fallbackRun;
+	let result;
+	if (fallbackRun) {
+		ctx[COMPILE_FALLBACK] = true;
+		result = fallbackRun({
+			value,
+			issues: []
+		}, ctx);
+	} else result = schema._zod.run({
+		value,
+		issues: []
+	}, ctx);
+	if (result instanceof Promise) throw new $ZodAsyncError();
+	return result.issues.length === 0;
+}
+var validateAsync$1 = async (schema, value, _ctx) => {
+	const ctx = _ctx ? {
+		..._ctx,
+		async: true,
+		abortEarly: true
+	} : {
+		async: true,
+		abortEarly: true
+	};
+	let result = schema._zod.run({
+		value,
+		issues: []
+	}, ctx);
+	if (result instanceof Promise) result = await result;
+	return result.issues.length === 0;
+};
 var _encode = (_Err) => {
 	const parse = _parse(_Err);
 	const fn = (schema, value, _ctx, _params) => {
@@ -922,7 +1061,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
 	return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/regexes.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/regexes.js
 /**
 * @deprecated CUID v1 is deprecated by its authors due to information leakage
 * (timestamps embedded in the id). Use {@link cuid2} instead.
@@ -949,8 +1088,8 @@ var uuid = (version) => {
 	return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
 };
 /** Practical email validation */
-var email = /^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
-var _emoji$1 = `^[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$`;
+var email = /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
+var _emoji$1 = `^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$`;
 function emoji() {
 	return new RegExp(_emoji$1, "u");
 }
@@ -959,7 +1098,7 @@ var ipv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|(
 var cidrv4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$/;
 var cidrv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))\/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$/;
 var base64 = /^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$/;
-var base64url = /^[A-Za-z0-9_-]*$/;
+var base64url = /^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2,3})?$/;
 var httpProtocol = /^https?$/;
 var e164 = /^\+[1-9]\d{6,14}$/;
 var dateSource = `(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))`;
@@ -987,17 +1126,14 @@ function datetime(args) {
 	const timeRegex = args.local ? `${qualified}|${timeSource({ precision: args.precision })}` : qualified;
 	return new RegExp(`^${dateSource}T(?:${timeRegex})$`);
 }
-var string$1 = (params) => {
-	const regex = params ? `[\\s\\S]{${params?.minimum ?? 0},${params?.maximum ?? ""}}` : `[\\s\\S]*`;
-	return new RegExp(`^${regex}$`);
-};
+var anyString = /^[\s\S]{0,}$/;
 var integer = /^-?\d+$/;
 var number$1 = /^-?\d+(?:\.\d+)?$/;
 var boolean$1 = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/checks.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /*@__PURE__*/ $constructor("$ZodCheck", (inst, def) => {
 	var _a;
 	inst._zod ?? (inst._zod = {});
@@ -1017,14 +1153,6 @@ var numericOriginMap = {
 var $ZodCheckLessThan = /*@__PURE__*/ $constructor("$ZodCheckLessThan", (inst, def) => {
 	$ZodCheck.init(inst, def);
 	const origin = numericOriginMap[typeof def.value];
-	inst._zod.onattach.push((inst) => {
-		const bag = inst._zod.bag;
-		const curr = (def.inclusive ? bag.maximum : bag.exclusiveMaximum) ?? Number.POSITIVE_INFINITY;
-		if (def.value < curr) {
-			if (def.inclusive) bag.maximum = def.value;
-			else bag.exclusiveMaximum = def.value;
-		}
-	});
 	inst._zod.check = (payload) => {
 		if (def.inclusive ? payload.value <= def.value : payload.value < def.value) return;
 		payload.issues.push({
@@ -1041,14 +1169,6 @@ var $ZodCheckLessThan = /*@__PURE__*/ $constructor("$ZodCheckLessThan", (inst, d
 var $ZodCheckGreaterThan = /*@__PURE__*/ $constructor("$ZodCheckGreaterThan", (inst, def) => {
 	$ZodCheck.init(inst, def);
 	const origin = numericOriginMap[typeof def.value];
-	inst._zod.onattach.push((inst) => {
-		const bag = inst._zod.bag;
-		const curr = (def.inclusive ? bag.minimum : bag.exclusiveMinimum) ?? Number.NEGATIVE_INFINITY;
-		if (def.value > curr) {
-			if (def.inclusive) bag.minimum = def.value;
-			else bag.exclusiveMinimum = def.value;
-		}
-	});
 	inst._zod.check = (payload) => {
 		if (def.inclusive ? payload.value >= def.value : payload.value > def.value) return;
 		payload.issues.push({
@@ -1064,10 +1184,6 @@ var $ZodCheckGreaterThan = /*@__PURE__*/ $constructor("$ZodCheckGreaterThan", (i
 });
 var $ZodCheckMultipleOf = /*@__PURE__*/ $constructor("$ZodCheckMultipleOf", (inst, def) => {
 	$ZodCheck.init(inst, def);
-	inst._zod.onattach.push((inst) => {
-		var _a;
-		(_a = inst._zod.bag).multipleOf ?? (_a.multipleOf = def.value);
-	});
 	inst._zod.check = (payload) => {
 		if (typeof payload.value !== typeof def.value) throw new Error("Cannot mix number and bigint in multiple_of check.");
 		if (typeof payload.value === "bigint" ? def.value !== BigInt(0) && payload.value % def.value === BigInt(0) : floatSafeRemainder(payload.value, def.value) === 0) return;
@@ -1087,13 +1203,6 @@ var $ZodCheckNumberFormat = /*@__PURE__*/ $constructor("$ZodCheckNumberFormat", 
 	const isInt = def.format?.includes("int");
 	const origin = isInt ? "int" : "number";
 	const [minimum, maximum] = NUMBER_FORMAT_RANGES[def.format];
-	inst._zod.onattach.push((inst) => {
-		const bag = inst._zod.bag;
-		bag.format = def.format;
-		bag.minimum = minimum;
-		bag.maximum = maximum;
-		if (isInt) bag.pattern = integer;
-	});
 	inst._zod.check = (payload) => {
 		const input = payload.value;
 		if (isInt) {
@@ -1156,10 +1265,6 @@ var $ZodCheckMaxLength = /*@__PURE__*/ $constructor("$ZodCheckMaxLength", (inst,
 	var _a;
 	$ZodCheck.init(inst, def);
 	(_a = inst._zod.def).when ?? (_a.when = _whenHasLength);
-	inst._zod.onattach.push((inst) => {
-		const curr = inst._zod.bag.maximum ?? Number.POSITIVE_INFINITY;
-		if (def.maximum < curr) inst._zod.bag.maximum = def.maximum;
-	});
 	inst._zod.check = (payload) => {
 		const input = payload.value;
 		const units = input.length;
@@ -1180,10 +1285,6 @@ var $ZodCheckMinLength = /*@__PURE__*/ $constructor("$ZodCheckMinLength", (inst,
 	var _a;
 	$ZodCheck.init(inst, def);
 	(_a = inst._zod.def).when ?? (_a.when = _whenHasLength);
-	inst._zod.onattach.push((inst) => {
-		const curr = inst._zod.bag.minimum ?? Number.NEGATIVE_INFINITY;
-		if (def.minimum > curr) inst._zod.bag.minimum = def.minimum;
-	});
 	inst._zod.check = (payload) => {
 		const input = payload.value;
 		const units = input.length;
@@ -1204,12 +1305,6 @@ var $ZodCheckLengthEquals = /*@__PURE__*/ $constructor("$ZodCheckLengthEquals", 
 	var _a;
 	$ZodCheck.init(inst, def);
 	(_a = inst._zod.def).when ?? (_a.when = _whenHasLength);
-	inst._zod.onattach.push((inst) => {
-		const bag = inst._zod.bag;
-		bag.minimum = def.length;
-		bag.maximum = def.length;
-		bag.length = def.length;
-	});
 	inst._zod.check = (payload) => {
 		const input = payload.value;
 		const units = input.length;
@@ -1237,14 +1332,6 @@ var $ZodCheckLengthEquals = /*@__PURE__*/ $constructor("$ZodCheckLengthEquals", 
 var $ZodCheckStringFormat = /*@__PURE__*/ $constructor("$ZodCheckStringFormat", (inst, def) => {
 	var _a, _b;
 	$ZodCheck.init(inst, def);
-	inst._zod.onattach.push((inst) => {
-		const bag = inst._zod.bag;
-		bag.format = def.format;
-		if (def.pattern) {
-			bag.patterns ?? (bag.patterns = /* @__PURE__ */ new Set());
-			bag.patterns.add(def.pattern);
-		}
-	});
 	if (def.pattern) (_a = inst._zod).check ?? (_a.check = (payload) => {
 		def.pattern.lastIndex = 0;
 		if (def.pattern.test(payload.value)) return;
@@ -1287,13 +1374,7 @@ var $ZodCheckUpperCase = /*@__PURE__*/ $constructor("$ZodCheckUpperCase", (inst,
 var $ZodCheckIncludes = /*@__PURE__*/ $constructor("$ZodCheckIncludes", (inst, def) => {
 	$ZodCheck.init(inst, def);
 	const escapedRegex = escapeRegex(def.includes);
-	const pattern = new RegExp(typeof def.position === "number" ? `^.{${def.position},}${escapedRegex}` : escapedRegex);
-	def.pattern = pattern;
-	inst._zod.onattach.push((inst) => {
-		const bag = inst._zod.bag;
-		bag.patterns ?? (bag.patterns = /* @__PURE__ */ new Set());
-		bag.patterns.add(pattern);
-	});
+	def.pattern = new RegExp(typeof def.position === "number" ? `^.{${def.position},}${escapedRegex}` : escapedRegex);
 	inst._zod.check = (payload) => {
 		if (payload.value.includes(def.includes, def.position)) return;
 		payload.issues.push({
@@ -1311,11 +1392,6 @@ var $ZodCheckStartsWith = /*@__PURE__*/ $constructor("$ZodCheckStartsWith", (ins
 	$ZodCheck.init(inst, def);
 	const pattern = new RegExp(`^${escapeRegex(def.prefix)}.*`);
 	def.pattern ?? (def.pattern = pattern);
-	inst._zod.onattach.push((inst) => {
-		const bag = inst._zod.bag;
-		bag.patterns ?? (bag.patterns = /* @__PURE__ */ new Set());
-		bag.patterns.add(pattern);
-	});
 	inst._zod.check = (payload) => {
 		if (payload.value.startsWith(def.prefix)) return;
 		payload.issues.push({
@@ -1333,11 +1409,6 @@ var $ZodCheckEndsWith = /*@__PURE__*/ $constructor("$ZodCheckEndsWith", (inst, d
 	$ZodCheck.init(inst, def);
 	const pattern = new RegExp(`.*${escapeRegex(def.suffix)}$`);
 	def.pattern ?? (def.pattern = pattern);
-	inst._zod.onattach.push((inst) => {
-		const bag = inst._zod.bag;
-		bag.patterns ?? (bag.patterns = /* @__PURE__ */ new Set());
-		bag.patterns.add(pattern);
-	});
 	inst._zod.check = (payload) => {
 		if (payload.value.endsWith(def.suffix)) return;
 		payload.issues.push({
@@ -1358,7 +1429,7 @@ var $ZodCheckOverwrite = /*@__PURE__*/ $constructor("$ZodCheckOverwrite", (inst,
 	};
 });
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/doc.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/doc.js
 var Doc = class {
 	constructor(args = [], closed = {}) {
 		this.content = [];
@@ -1368,8 +1439,11 @@ var Doc = class {
 	}
 	indented(fn) {
 		this.indent += 1;
-		fn(this);
-		this.indent -= 1;
+		try {
+			fn(this);
+		} finally {
+			this.indent -= 1;
+		}
 	}
 	write(arg) {
 		if (typeof arg === "function") {
@@ -1389,14 +1463,14 @@ var Doc = class {
 	}
 };
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/versions.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/versions.js
 var version = {
 	major: 4,
-	minor: 5,
-	patch: 4
+	minor: 6,
+	patch: 7
 };
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/schemas.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/schemas.js
 var $ZodType = /*@__PURE__*/ $constructor("$ZodType", (inst, def) => {
 	var _a;
 	inst ?? (inst = {});
@@ -1485,15 +1559,26 @@ var $ZodType = /*@__PURE__*/ $constructor("$ZodType", (inst, def) => {
 	}
 });
 /** The Standard Schema surface for `inst`. Shared so wrappers can extend it without forcing it. */
-var toStandardResult = (r) => r.success ? { value: r.data } : { issues: r.error?.issues };
+var toStandardResult = (r, ctx) => r.issues.length ? { issues: r.issues.map((iss) => finalizeIssue(iss, ctx, config())) } : { value: r.value };
+async function validateAsync(inst, value) {
+	const ctx = { async: true };
+	return toStandardResult(await inst._zod.run({
+		value,
+		issues: []
+	}, ctx), ctx);
+}
 function standardProps(inst) {
 	return {
 		validate: (value) => {
+			const ctx = { async: false };
 			try {
-				return toStandardResult(safeParse$1(inst, value));
-			} catch (_) {
-				return safeParseAsync$1(inst, value).then(toStandardResult);
-			}
+				const r = inst._zod.run({
+					value,
+					issues: []
+				}, ctx);
+				if (!(r instanceof Promise)) return toStandardResult(r, ctx);
+			} catch (_) {}
+			return validateAsync(inst, value);
 		},
 		vendor: "zod",
 		version: 1
@@ -1501,7 +1586,7 @@ function standardProps(inst) {
 }
 var $ZodString = /*@__PURE__*/ $constructor("$ZodString", (inst, def) => {
 	$ZodType.init(inst, def);
-	inst._zod.pattern = [...inst?._zod.bag?.patterns ?? []].pop() ?? string$1(inst._zod.bag);
+	inst._zod.pattern = def.pattern ?? anyString;
 	inst._zod.parse = (payload, _) => {
 		if (def.coerce) try {
 			payload.value = String(payload.value);
@@ -1545,10 +1630,27 @@ var $ZodEmail = /*@__PURE__*/ $constructor("$ZodEmail", (inst, def) => {
 	def.pattern ?? (def.pattern = email);
 	$ZodStringFormat.init(inst, def);
 });
-/** Parses a URL for `$ZodURL`, applying the one guard the URL constructor cannot express. Returns the parsed URL, or a code naming the stage that rejected it — the runtime needs that distinction to pick an issue note, and compiled code only needs to know it is not a URL. */
+function canParseURL(input) {
+	try {
+		if (typeof URL !== "undefined" && typeof URL.canParse === "function") return URL.canParse(input);
+		new URL(input);
+		return true;
+	} catch {
+		return false;
+	}
+}
+function validateURL(trimmed, def) {
+	if (!("normalize" in def) && !("hostname" in def) && !("protocol" in def)) return canParseURL(trimmed) || 2;
+	return parseURLObject(trimmed, def);
+}
+/** Parses a URL while preserving the non-normalizing HTTP guard. */
 function parseURLObject(trimmed, def) {
 	if (!def.normalize && def.protocol?.source === httpProtocol.source && !/^https?:\/\//i.test(trimmed)) return 1;
 	try {
+		if (typeof URL !== "undefined") {
+			const URLStatic = URL;
+			if (typeof URLStatic.parse === "function") return URLStatic.parse(trimmed) ?? 2;
+		}
 		return new URL(trimmed);
 	} catch {
 		return 2;
@@ -1572,7 +1674,7 @@ var $ZodURL = /*@__PURE__*/ $constructor("$ZodURL", (inst, def) => {
 	inst._zod.check = (payload) => {
 		try {
 			const trimmed = payload.value.trim();
-			const url = parseURLObject(trimmed, def);
+			const url = validateURL(trimmed, def);
 			if (url === 1) {
 				payload.issues.push({
 					code: "invalid_format",
@@ -1592,6 +1694,10 @@ var $ZodURL = /*@__PURE__*/ $constructor("$ZodURL", (inst, def) => {
 					inst,
 					continue: !def.abort
 				});
+				return;
+			}
+			if (url === true) {
+				payload.value = stripTabAndNewline(trimmed);
 				return;
 			}
 			if (def.hostname && !urlHostnameOk(url, def.hostname)) payload.issues.push({
@@ -1662,12 +1768,6 @@ var $ZodKSUID = /*@__PURE__*/ $constructor("$ZodKSUID", (inst, def) => {
 var $ZodISODateTime = /*@__PURE__*/ $constructor("$ZodISODateTime", (inst, def) => {
 	def.pattern ?? (def.pattern = datetime(def));
 	$ZodStringFormat.init(inst, def);
-	if (def.local || def.precision === -1) {
-		inst._zod.bag.laxFormat = true;
-		inst._zod.onattach.push((s) => {
-			s._zod.bag.laxFormat = true;
-		});
-	}
 });
 var $ZodISODate = /*@__PURE__*/ $constructor("$ZodISODate", (inst, def) => {
 	def.pattern ?? (def.pattern = date);
@@ -1684,23 +1784,16 @@ var $ZodISODuration = /*@__PURE__*/ $constructor("$ZodISODuration", (inst, def) 
 var $ZodIPv4 = /*@__PURE__*/ $constructor("$ZodIPv4", (inst, def) => {
 	def.pattern ?? (def.pattern = ipv4);
 	$ZodStringFormat.init(inst, def);
-	inst._zod.bag.format = `ipv4`;
 });
 /** An IPv6 address is written with hex digits, colons and dots, and nothing else. The guard is what makes the check below an IPv6 check: `new URL("http://[...]")` parses an authority, not an address, so `@` and `\` re-delimit it and `"::@1\\"` validates against the host `0.0.0.1`. The URL parser also deletes ASCII tab, LF and CR rather than failing, which is how `"::1\n"` validated as `::1`. */
 var ipv6Alphabet = /^[0-9a-fA-F:.]+$/;
 function isValidIPv6(value) {
 	if (!ipv6Alphabet.test(value)) return false;
-	try {
-		new URL(`http://[${value}]`);
-		return true;
-	} catch {
-		return false;
-	}
+	return canParseURL(`http://[${value}]`);
 }
 var $ZodIPv6 = /*@__PURE__*/ $constructor("$ZodIPv6", (inst, def) => {
 	def.pattern ?? (def.pattern = ipv6);
 	$ZodStringFormat.init(inst, def);
-	inst._zod.bag.format = `ipv6`;
 	inst._zod.check = (payload) => {
 		if (!isValidIPv6(payload.value)) payload.issues.push({
 			code: "invalid_format",
@@ -1749,10 +1842,10 @@ function isValidBase64(data) {
 		return false;
 	}
 }
+var base64Charset = /^[0-9a-zA-Z+/]*={0,2}$/;
 var $ZodBase64 = /*@__PURE__*/ $constructor("$ZodBase64", (inst, def) => {
-	def.pattern ?? (def.pattern = base64);
+	def.pattern ?? (def.pattern = base64Charset);
 	$ZodStringFormat.init(inst, def);
-	inst._zod.bag.contentEncoding = "base64";
 	inst._zod.check = (payload) => {
 		if (isValidBase64(payload.value)) return;
 		payload.issues.push({
@@ -1764,15 +1857,15 @@ var $ZodBase64 = /*@__PURE__*/ $constructor("$ZodBase64", (inst, def) => {
 		});
 	};
 });
+var base64urlCharset = /^[A-Za-z0-9_-]*$/;
 function isValidBase64URL(data) {
-	if (!base64url.test(data)) return false;
+	if (!base64urlCharset.test(data)) return false;
 	const base64 = data.replace(/[-_]/g, (c) => c === "-" ? "+" : "/");
 	return isValidBase64(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
 }
 var $ZodBase64URL = /*@__PURE__*/ $constructor("$ZodBase64URL", (inst, def) => {
-	def.pattern ?? (def.pattern = base64url);
+	def.pattern ?? (def.pattern = base64urlCharset);
 	$ZodStringFormat.init(inst, def);
-	inst._zod.bag.contentEncoding = "base64url";
 	inst._zod.check = (payload) => {
 		if (isValidBase64URL(payload.value)) return;
 		payload.issues.push({
@@ -1818,7 +1911,7 @@ var $ZodJWT = /*@__PURE__*/ $constructor("$ZodJWT", (inst, def) => {
 });
 var $ZodNumber = /*@__PURE__*/ $constructor("$ZodNumber", (inst, def) => {
 	$ZodType.init(inst, def);
-	inst._zod.pattern = inst._zod.bag.pattern ?? number$1;
+	inst._zod.pattern = number$1;
 	inst._zod.parse = (payload, _ctx) => {
 		if (def.coerce) try {
 			payload.value = Number(payload.value);
@@ -1874,6 +1967,26 @@ var $ZodNever = /*@__PURE__*/ $constructor("$ZodNever", (inst, def) => {
 		return payload;
 	};
 });
+function capSize(inst, size) {
+	const caps = sizeCaps(inst._zod.def.checks);
+	if (!caps.length) return;
+	const cap = Math.min(...caps.map((c) => c[0]));
+	const parse = inst._zod.parse;
+	inst._zod.parse = (payload, ctx) => {
+		const n = size(payload.value);
+		if (n > cap && !ctx?.skipChecks && ctx?.direction !== "backward") {
+			for (const [max, ch] of sizeCaps(inst._zod.def.checks)) if (n > max && ch._zod.def.when(payload)) {
+				const start = payload.issues.length;
+				ch._zod.check(payload);
+				payload.issues[start].continue = false;
+				attachSchema(payload.issues, start, inst);
+				return payload;
+			}
+		}
+		return parse(payload, ctx);
+	};
+}
+var arraySize = (input) => Array.isArray(input) ? input.length : -1;
 function handleArrayResult(result, final, index) {
 	if (result.issues.length) final.issues.push(...prefixIssues(index, result.issues));
 	final.value[index] = result.value;
@@ -1895,6 +2008,7 @@ var $ZodArray = /*@__PURE__*/ $constructor("$ZodArray", (inst, def) => {
 		}
 		payload.value = memo ? memo.alloc(inst, payload, Array(input.length), ctx) : Array(input.length);
 		const proms = [];
+		const abortEarly = ctx?.abortEarly;
 		for (let i = 0; i < input.length; i++) {
 			const item = input[i];
 			const result = def.element._zod.run({
@@ -1902,11 +2016,15 @@ var $ZodArray = /*@__PURE__*/ $constructor("$ZodArray", (inst, def) => {
 				issues: []
 			}, ctx);
 			if (result instanceof Promise) proms.push(result.then((result) => handleArrayResult(result, payload, i)));
-			else handleArrayResult(result, payload, i);
+			else {
+				handleArrayResult(result, payload, i);
+				if (abortEarly && result.issues.length !== 0 && aborted(result)) break;
+			}
 		}
 		if (proms.length) return Promise.all(proms).then(() => payload);
 		return payload;
 	};
+	capSize(inst, arraySize);
 });
 function handlePropertyResult(result, final, key, input, optin, optout) {
 	const isPresent = key in input;
@@ -1926,7 +2044,7 @@ function handlePropertyResult(result, final, key, input, optin, optout) {
 		return;
 	}
 	if (result.value === void 0) {
-		if (isPresent) final.value[key] = void 0;
+		if (isPresent || optin === "defaulted" && !isOptionalOut) final.value[key] = void 0;
 	} else final.value[key] = result.value;
 }
 var NO_SYMBOL_KEYS = [];
@@ -1946,14 +2064,19 @@ function normalizeDef(def) {
 		optionalKeys: new Set(okeys)
 	};
 }
-function handleCatchall(proms, input, payload, ctx, def, inst) {
+function handleCatchall(proms, input, payload, ctx, def, inst, abortEarly) {
 	const unrecognized = [];
 	const keySet = def.keySet;
 	const _catchall = def.catchall._zod;
 	const t = _catchall.def.type;
 	const optin = _catchall.optin;
 	const optout = _catchall.optout;
+	let seen = 0;
 	for (const key in input) {
+		if (abortEarly && payload.issues.length !== seen) {
+			if (aborted(payload, seen)) break;
+			seen = payload.issues.length;
+		}
 		if (keySet.has(key)) continue;
 		if (key === "__proto__") {
 			if (t === "never") unrecognized.push(key);
@@ -1982,18 +2105,19 @@ function handleCatchall(proms, input, payload, ctx, def, inst) {
 		return payload;
 	});
 }
-var propShapes = /* @__PURE__ */ new WeakMap();
 var $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 	$ZodType.init(inst, def);
-	if (!Object.getOwnPropertyDescriptor(def, "shape")?.get) {
-		const sh = def.shape;
-		propShapes.set(def, sh);
-		Object.defineProperty(def, "shape", { get: () => {
+	const desc = Object.getOwnPropertyDescriptor(def, "shape");
+	const sh = desc?.get ? desc.get.raw : def.shape ?? {};
+	if (sh) {
+		const get = () => {
 			const newSh = { ...sh };
 			Object.defineProperty(def, "shape", { value: newSh });
-			propShapes.set(def, newSh);
+			get.raw = newSh;
 			return newSh;
-		} });
+		};
+		get.raw = sh;
+		Object.defineProperty(def, "shape", { get });
 	}
 	const _normalized = cached(() => normalizeDef(def));
 	defineLazyInternal(inst, "propValues", (zod) => {
@@ -2029,7 +2153,13 @@ var $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 		payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
 		const proms = [];
 		const shape = value.shape;
+		const abortEarly = ctx?.abortEarly;
+		let seen = payload.issues.length;
 		for (const key of value.allKeys) {
+			if (abortEarly && payload.issues.length !== seen) {
+				if (aborted(payload, seen)) break;
+				seen = payload.issues.length;
+			}
 			if (key === "__proto__") continue;
 			const el = shape[key];
 			const optin = el._zod.optin;
@@ -2042,7 +2172,7 @@ var $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 			else handlePropertyResult(r, payload, key, input, optin, optout);
 		}
 		if (!catchall) return proms.length ? Promise.all(proms).then(() => payload) : payload;
-		return handleCatchall(proms, input, payload, ctx, _normalized.value, inst);
+		return handleCatchall(proms, input, payload, ctx, _normalized.value, inst, abortEarly === true);
 	};
 });
 var $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) => {
@@ -2061,10 +2191,16 @@ var $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) => {
 		});
 		const parseStr = (k) => `shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx)`;
 		const prefixStr = (id, k) => `
+          let ${id}_ab = false;
           for (let i = 0; i < ${id}.issues.length; i++) {
             const iss = ${id}.issues[i];
             iss.path = iss.path ? [${k}, ...iss.path] : [${k}];
             payload.issues.push(iss);
+            if (iss.continue !== true) ${id}_ab = true;
+          }
+          if (${id}_ab && ctx && ctx.abortEarly) {
+            payload.value = newResult;
+            return payload;
           }`;
 		doc.write(`const input = payload.value;`);
 		const ids = Object.create(null);
@@ -2106,6 +2242,10 @@ var $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) => {
             input: undefined,
             path: [${k}]
           });
+          if (ctx && ctx.abortEarly) {
+            payload.value = newResult;
+            return payload;
+          }
         }
 
         if (${id}_present) {
@@ -2113,19 +2253,18 @@ var $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) => {
         }
 
       `);
-			else doc.write(`
+			else {
+				doc.write(`
         if (${id}.issues.length) {${prefixStr(id, k)}
         }
-        
-        if (${id}.value === undefined) {
-          if (${isPresent}) {
-            newResult[${k}] = undefined;
-          }
-        } else {
+      `);
+				if (optin === "defaulted") doc.write(`newResult[${k}] = ${id}.value;`);
+				else doc.write(`
+        if (${id}.value !== undefined || ${isPresent}) {
           newResult[${k}] = ${id}.value;
         }
-
       `);
+			}
 		}
 		doc.write(`payload.value = newResult;`);
 		doc.write(`return payload;`);
@@ -2153,7 +2292,7 @@ var $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) => {
 			if (!fastpass) fastpass = generateFastpass(def.shape);
 			payload = fastpass(payload, ctx);
 			if (!catchall) return payload;
-			return handleCatchall([], input, payload, ctx, value, inst);
+			return handleCatchall([], input, payload, ctx, value, inst, ctx?.abortEarly === true);
 		}
 		return superParse(payload, ctx);
 	};
@@ -2213,39 +2352,42 @@ var $ZodUnion = /*@__PURE__*/ $constructor("$ZodUnion", (inst, def) => {
 		});
 	};
 });
+function discriminatorMap(def) {
+	const map = /* @__PURE__ */ new Map();
+	for (const option of def.options) {
+		const values = option._zod.propValues?.[def.discriminator];
+		if (!values || values.size === 0) throw new Error(`Invalid discriminated union option at index "${def.options.indexOf(option)}"`);
+		for (const value of values) if (map.has(value)) {
+			if (value !== void 0) throw new Error(`Duplicate discriminator value "${String(value)}"`);
+			map.set(value, null);
+		} else map.set(value, option);
+	}
+	return map;
+}
 var $ZodDiscriminatedUnion = /*@__PURE__*/ $constructor("$ZodDiscriminatedUnion", (inst, def) => {
 	def.inclusive = false;
 	$ZodUnion.init(inst, def);
 	const _super = inst._zod.parse;
 	defineLazyInternal(inst, "propValues", (zod) => {
 		const propValues = {};
+		let undefinedCount = 0;
 		for (const option of zod.def.options) {
 			const pv = option._zod.propValues;
 			if (!pv || Object.keys(pv).length === 0) throw new Error(`Invalid discriminated union option at index "${zod.def.options.indexOf(option)}"`);
+			if (pv[zod.def.discriminator]?.has(void 0)) undefinedCount++;
 			for (const [k, v] of Object.entries(pv)) {
 				if (!Object.prototype.hasOwnProperty.call(propValues, k)) assignProp(propValues, k, /* @__PURE__ */ new Set());
 				for (const val of v) propValues[k].add(val);
 			}
 		}
+		if (!zod.def.unionFallback && undefinedCount > 1) propValues[zod.def.discriminator]?.delete(void 0);
 		return propValues;
 	});
 	def.options.forEach((option, i) => {
-		const propShape = propShapes.get(option._zod.def);
+		const propShape = rawShape(option._zod.def);
 		if (propShape && !Object.prototype.hasOwnProperty.call(propShape, def.discriminator)) throw new Error(`Invalid discriminated union option at index "${i}"`);
 	});
-	const disc = cached(() => {
-		const opts = def.options;
-		const map = /* @__PURE__ */ new Map();
-		for (const o of opts) {
-			const values = o._zod.propValues?.[def.discriminator];
-			if (!values || values.size === 0) throw new Error(`Invalid discriminated union option at index "${def.options.indexOf(o)}"`);
-			for (const v of values) {
-				if (map.has(v)) throw new Error(`Duplicate discriminator value "${String(v)}"`);
-				map.set(v, o);
-			}
-		}
-		return map;
-	});
+	const disc = cached(() => discriminatorMap(def));
 	inst._zod.parse = (payload, ctx) => {
 		const input = payload.value;
 		if (!isObject$1(input)) {
@@ -2257,15 +2399,16 @@ var $ZodDiscriminatedUnion = /*@__PURE__*/ $constructor("$ZodDiscriminatedUnion"
 			});
 			return payload;
 		}
-		const opt = disc.value.get(input?.[def.discriminator]);
-		if (opt) return opt._zod.run(payload, ctx);
+		const value = input?.[def.discriminator];
+		const opt = disc.value.get(value);
+		if (opt && (value !== void 0 || ctx.direction !== "backward")) return opt._zod.run(payload, ctx);
 		if (def.unionFallback || ctx.direction === "backward") return _super(payload, ctx);
 		payload.issues.push({
 			code: "invalid_union",
 			errors: [],
 			note: "No matching discriminator",
 			discriminator: def.discriminator,
-			options: Array.from(disc.value.keys()),
+			options: Array.from(disc.value.keys()).filter((value) => disc.value.get(value) !== null),
 			input,
 			path: [def.discriminator],
 			inst
@@ -2524,8 +2667,10 @@ var $ZodEnum = /*@__PURE__*/ $constructor("$ZodEnum", (inst, def) => {
 	const values = getEnumValues(def.entries);
 	const valuesSet = new Set(values);
 	inst._zod.values = valuesSet;
-	const patternValues = values.filter((k) => propertyKeyTypes.has(typeof k));
-	inst._zod.pattern = new RegExp(patternValues.length ? `^(${patternValues.map((o) => escapeRegex(o.toString())).join("|")})$` : "^[^\\s\\S]$");
+	defineLazyInternal(inst, "pattern", (zod) => {
+		const patternValues = getEnumValues(zod.def.entries).filter((k) => propertyKeyTypes.has(typeof k));
+		return new RegExp(patternValues.length ? `^(${patternValues.map((o) => escapeRegex(o.toString())).join("|")})$` : "^[^\\s\\S]$");
+	});
 	inst._zod.parse = (payload, _ctx) => {
 		const input = payload.value;
 		if (valuesSet.has(input)) return payload;
@@ -2542,7 +2687,10 @@ var $ZodLiteral = /*@__PURE__*/ $constructor("$ZodLiteral", (inst, def) => {
 	$ZodType.init(inst, def);
 	const values = new Set(def.values);
 	inst._zod.values = values;
-	inst._zod.pattern = new RegExp(def.values.length ? `^(${def.values.map((o) => typeof o === "string" ? escapeRegex(o) : o ? escapeRegex(o.toString()) : String(o)).join("|")})$` : "^[^\\s\\S]$");
+	defineLazyInternal(inst, "pattern", (zod) => {
+		const vals = zod.def.values;
+		return new RegExp(vals.length ? `^(${vals.map((o) => typeof o === "string" ? escapeRegex(o) : o ? escapeRegex(o.toString()) : String(o)).join("|")})$` : "^[^\\s\\S]$");
+	});
 	inst._zod.parse = (payload, _ctx) => {
 		const input = payload.value;
 		if (values.has(input)) return payload;
@@ -2777,7 +2925,7 @@ function handleRefineResult(result, payload, input, inst) {
 	}
 }
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/memoizer.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
 	constructor() {
 		super(`Cannot parse a reference cycle that closes through a transform`);
@@ -2787,6 +2935,9 @@ var $ZodCyclicError = class extends Error {
 /** Keyed off the context object every schema in one parse call already shares. */
 var STATE = "~memo";
 var NO_ISSUES = [];
+function isRef(value) {
+	return value !== null && typeof value === "object";
+}
 function cloneIssues(issues) {
 	return issues.map((iss) => iss.path ? {
 		...iss,
@@ -2794,22 +2945,44 @@ function cloneIssues(issues) {
 	} : { ...iss });
 }
 var recursive = /*@__PURE__*/ new WeakMap();
+/** What the walk established, in order of certainty: ordered so the strongest answer among children wins. */
+var NONE = 0;
+var ASSUMED = 1;
+var PROVEN = 2;
 /** Whether this schema's subtree contains a cycle, so one parse can re-enter it. */
-function isRecursive(inst, stack) {
+function isRecursive(inst, stack, resolve) {
 	const cached = recursive.get(inst);
-	if (cached !== void 0) return cached;
-	if (stack.has(inst)) return true;
+	if (cached !== void 0) return cached ? PROVEN : NONE;
+	if (stack.has(inst)) return PROVEN;
 	stack.add(inst);
-	let result = false;
+	let result = NONE;
 	const check = (child) => {
-		if (!result && child?._zod && isRecursive(child, stack)) result = true;
+		if (result !== PROVEN && child?._zod) {
+			const answer = isRecursive(child, stack, resolve);
+			if (answer > result) result = answer;
+		}
+	};
+	const shape = (sh, spread) => {
+		let answer = NONE;
+		for (const key of Reflect.ownKeys(sh)) {
+			const desc = Object.getOwnPropertyDescriptor(sh, key);
+			if (spread && !desc.enumerable) continue;
+			const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve) : NONE;
+			if (child > answer) answer = child;
+		}
+		return answer;
+	};
+	const merge = (answer) => {
+		if (answer > result) result = answer;
 	};
 	const def = inst._zod.def;
 	switch (def.type) {
-		case "object":
-			for (const key of Reflect.ownKeys(def.shape)) check(def.shape[key]);
+		case "object": {
+			const raw = rawShape(def);
+			merge(raw ? shape(raw, true) : ASSUMED);
 			check(def.catchall);
 			break;
+		}
 		case "array":
 			check(def.element);
 			break;
@@ -2851,9 +3024,11 @@ function isRecursive(inst, stack) {
 			check(def.input);
 			check(def.output);
 			break;
-		case "lazy":
-			check(inst._zod.innerType);
+		case "lazy": {
+			const inner = def._cachedInner ?? (resolve ? inst._zod.innerType : void 0);
+			merge(inner ? isRecursive(inner, stack, false) : ASSUMED);
 			break;
+		}
 		case "template_literal":
 		case "string":
 		case "number":
@@ -2884,19 +3059,23 @@ function isRecursive(inst, stack) {
 		}
 	}
 	stack.delete(inst);
-	recursive.set(inst, result);
-	return result;
+	return settle(inst, result);
+}
+/** An assumed answer must not outlive the resolution that settles it, so only a certain one is cached. */
+function settle(inst, answer) {
+	if (answer !== ASSUMED) recursive.set(inst, answer === PROVEN);
+	return answer;
 }
 function bucketFor(state, inst) {
 	let bucket = state.buckets.get(inst);
 	if (!bucket) {
-		bucket = /* @__PURE__ */ new Map();
+		bucket = /* @__PURE__ */ new WeakMap();
 		state.buckets.set(inst, bucket);
 	}
 	return bucket;
 }
 var handoff;
-var open = [];
+var open$1 = [];
 var memo = {
 	alloc(_inst, payload, empty) {
 		const bucket = handoff;
@@ -2907,7 +3086,7 @@ var memo = {
 			issues: null
 		};
 		bucket.set(payload.value, entry);
-		open.push(entry);
+		open$1.push(entry);
 		return empty;
 	},
 	guard(inst) {
@@ -2926,6 +3105,7 @@ var memo = {
 	attach(inst) {
 		var _a;
 		let isRecursiveInst;
+		let rechecked = false;
 		let lastCtx;
 		let lastBucket;
 		(_a = inst._zod).deferred ?? (_a.deferred = []);
@@ -2933,19 +3113,21 @@ var memo = {
 			const base = inst._zod.parse;
 			const wrapped = (payload, ctx) => {
 				if (isRecursiveInst === void 0) {
-					isRecursiveInst = isRecursive(inst, /* @__PURE__ */ new Set());
-					if (!isRecursiveInst) {
+					const walked = isRecursive(inst, /* @__PURE__ */ new Set(), false);
+					if (walked === NONE) {
 						inst._zod.parse = base;
 						if (inst._zod.run === wrapped) inst._zod.run = base;
 						return base(payload, ctx);
 					}
+					if (walked === PROVEN || rechecked) isRecursiveInst = true;
+					else rechecked = true;
 				}
 				const input = payload.value;
-				if (input === null || typeof input !== "object") return base(payload, ctx);
+				if (!isRef(input)) return base(payload, ctx);
 				let state = ctx[STATE];
 				if (!state) {
 					state = {
-						buckets: /* @__PURE__ */ new Map(),
+						buckets: /* @__PURE__ */ new WeakMap(),
 						backEdges: void 0
 					};
 					ctx[STATE] = state;
@@ -2964,16 +3146,16 @@ var memo = {
 						if (hit.issues.length) payload.issues.push(...cloneIssues(hit.issues));
 					} else {
 						payload.memo = true;
-						state.backEdges ?? (state.backEdges = /* @__PURE__ */ new Set());
+						state.backEdges ?? (state.backEdges = /* @__PURE__ */ new WeakSet());
 						state.backEdges.add(hit.value);
 					}
 					return payload;
 				}
 				handoff = bucket;
-				const depth = open.length;
+				const depth = open$1.length;
 				const result = base(payload, ctx);
 				handoff = void 0;
-				const entry = open.length > depth ? open.pop() : void 0;
+				const entry = open$1.length > depth ? open$1.pop() : void 0;
 				if (result instanceof Promise) return result.then((r) => {
 					if (entry) entry.issues = r.issues.length ? cloneIssues(r.issues) : NO_ISSUES;
 					return r;
@@ -2993,10 +3175,10 @@ function memoizer() {
 /** Whether this value is a node a back-edge resolved to before it finished. */
 function isBackEdge(ctx, value) {
 	const backEdges = ctx[STATE]?.backEdges;
-	return backEdges !== void 0 && value !== null && typeof value === "object" && backEdges.has(value);
+	return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/locales/en.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/en.js
 var error = () => {
 	const Sizable = {
 		string: {
@@ -3051,7 +3233,9 @@ var error = () => {
 		base64url: "base64url-encoded string",
 		json_string: "JSON string",
 		e164: "E.164 number",
+		currency_code: "currency code",
 		credit_card: "credit card number",
+		iban: "IBAN",
 		jwt: "JWT",
 		template_literal: "input"
 	};
@@ -3102,7 +3286,7 @@ function en_default() {
 	return { localeError: error() };
 }
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/registries.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/registries.js
 var _a;
 var $ZodRegistry = class {
 	constructor() {
@@ -3149,13 +3333,17 @@ function registry() {
 (_a = globalThis).__zod_globalRegistry ?? (_a.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/api.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/api.js
+function snapshotChecks(def) {
+	if (def.checks) def.checks = [...def.checks];
+	return def;
+}
 // @__NO_SIDE_EFFECTS__
 function _string(Class, params) {
-	return new Class({
+	return new Class(snapshotChecks({
 		type: "string",
 		...normalizeParams(params)
-	});
+	}));
 }
 // @__NO_SIDE_EFFECTS__
 function _email(Class, params) {
@@ -3427,11 +3615,11 @@ function _isoDuration(Class, params) {
 }
 // @__NO_SIDE_EFFECTS__
 function _number(Class, params) {
-	return new Class({
+	return new Class(snapshotChecks({
 		type: "number",
 		checks: [],
 		...normalizeParams(params)
-	});
+	}));
 }
 // @__NO_SIDE_EFFECTS__
 function _int(Class, params) {
@@ -3654,7 +3842,7 @@ function _check(fn, params) {
 	return ch;
 }
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/to-json-schema.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
 	for (const source of sources) for (const key of Reflect.ownKeys(source)) if (Object.prototype.propertyIsEnumerable.call(source, key)) assignProp(target, key, source[key]);
 	return target;
@@ -3697,7 +3885,7 @@ function handleUnrepresentable(schema, ctx, json, params, message) {
 	Object.assign(json, result);
 	return true;
 }
-function process$1(schema, ctx, _params = {
+function processSchema(schema, ctx, _params = {
 	path: [],
 	schemaPath: []
 }) {
@@ -3736,7 +3924,7 @@ function process$1(schema, ctx, _params = {
 		const parent = schema._zod.parent;
 		if (parent) {
 			if (!result.ref) result.ref = parent;
-			process$1(parent, ctx, params);
+			processSchema(parent, ctx, params);
 			ctx.seen.get(parent).isParent = true;
 		}
 	}
@@ -3826,10 +4014,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			continue;
 		}
 		if (seen.count > 1) {
-			if (ctx.reused === "ref") {
-				extractToDef(entry);
-				continue;
-			}
+			if (ctx.reused === "ref") extractToDef(entry);
 		}
 	}
 	if (ctx.external) ctx.sharedDefsExtractedFor = ctx.external;
@@ -4084,7 +4269,7 @@ var createToJSONSchemaMethod = (schema, processors = {}) => (params) => {
 		...params,
 		processors
 	});
-	process$1(schema, ctx);
+	processSchema(schema, ctx);
 	extractDefs(ctx, schema);
 	return finalize(ctx, schema);
 };
@@ -4096,12 +4281,84 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
 		io,
 		processors
 	});
-	process$1(schema, ctx);
+	processSchema(schema, ctx);
 	extractDefs(ctx, schema);
 	return finalize(ctx, schema);
 };
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/core/json-schema-processors.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/json-schema-processors.js
+var narrowMin = (agg, key, value) => {
+	if (agg[key] === void 0 || value > agg[key]) agg[key] = value;
+};
+var narrowMax = (agg, key, value) => {
+	if (agg[key] === void 0 || value < agg[key]) agg[key] = value;
+};
+var narrowBoth = (agg, value) => {
+	narrowMin(agg, "minimum", value);
+	narrowMax(agg, "maximum", value);
+};
+var addDivisor = (agg, value) => {
+	agg.multipleOf ?? (agg.multipleOf = []);
+	if (!agg.multipleOf.includes(value)) agg.multipleOf.push(value);
+};
+var addPattern = (agg, pattern) => {
+	agg.patterns ?? (agg.patterns = /* @__PURE__ */ new Set());
+	agg.patterns.add(pattern);
+};
+var intersectMime = (agg, mime) => {
+	agg.mime = agg.mime ? agg.mime.filter((m) => mime.includes(m)) : [...mime];
+};
+var setFormat = (agg, format) => {
+	agg.format = format;
+	if (format.includes("int")) agg.isInt = true;
+};
+var minContributor = (agg, def) => narrowMin(agg, "minimum", def.minimum);
+var maxContributor = (agg, def) => narrowMax(agg, "maximum", def.maximum);
+var formatContributor = (ranges) => (agg, def) => {
+	setFormat(agg, def.format);
+	const [minimum, maximum] = ranges[def.format];
+	narrowMin(agg, "minimum", minimum);
+	narrowMax(agg, "maximum", maximum);
+};
+var contributors = {
+	greater_than: (agg, def) => narrowMin(agg, def.inclusive ? "minimum" : "exclusiveMinimum", def.value),
+	less_than: (agg, def) => narrowMax(agg, def.inclusive ? "maximum" : "exclusiveMaximum", def.value),
+	multiple_of: (agg, def) => addDivisor(agg, def.value),
+	number_format: formatContributor(NUMBER_FORMAT_RANGES),
+	bigint_format: formatContributor(BIGINT_FORMAT_RANGES),
+	min_length: minContributor,
+	max_length: maxContributor,
+	length_equals: (agg, def) => narrowBoth(agg, def.length),
+	min_size: minContributor,
+	max_size: maxContributor,
+	size_equals: (agg, def) => narrowBoth(agg, def.size),
+	string_format: (agg, def) => {
+		setFormat(agg, def.format);
+		if (def.pattern) addPattern(agg, def.pattern);
+		if (def.format === "base64" || def.format === "base64url") agg.contentEncoding = def.format;
+		if (def.local || def.precision === -1) agg.laxFormat = true;
+	},
+	mime_type: (agg, def) => intersectMime(agg, def.mime)
+};
+function aggregateChecks(schema) {
+	const agg = {};
+	const def = schema._zod.def;
+	const list = schema._zod.traits.has("$ZodCheck") ? [schema, ...def.checks ?? []] : def.checks ?? [];
+	for (const ch of list) contributors[ch._zod.def.check]?.(agg, ch._zod.def);
+	const bag = schema._zod.bag;
+	if (bag.minimum !== void 0) narrowMin(agg, "minimum", bag.minimum);
+	if (bag.exclusiveMinimum !== void 0) narrowMin(agg, "exclusiveMinimum", bag.exclusiveMinimum);
+	if (bag.maximum !== void 0) narrowMax(agg, "maximum", bag.maximum);
+	if (bag.exclusiveMaximum !== void 0) narrowMax(agg, "exclusiveMaximum", bag.exclusiveMaximum);
+	if (bag.multipleOf !== void 0) addDivisor(agg, bag.multipleOf);
+	if (bag.format !== void 0) {
+		agg.format ?? (agg.format = bag.format);
+		if (bag.format.includes("int")) agg.isInt = true;
+	}
+	if (bag.mime) intersectMime(agg, bag.mime);
+	for (const pattern of bag.patterns ?? []) addPattern(agg, pattern);
+	return agg;
+}
 var formatMap = {
 	guid: "uuid",
 	url: "uri",
@@ -4109,10 +4366,12 @@ var formatMap = {
 	json_string: "json-string",
 	regex: ""
 };
+var exactPatterns = /* @__PURE__ */ new Map([[base64Charset, base64], [base64urlCharset, base64url]]);
+var exactPattern = (p) => exactPatterns.get(p) ?? p;
 var stringProcessor = (schema, ctx, _json, _params) => {
 	const json = _json;
 	json.type = "string";
-	const { minimum, maximum, format, patterns, contentEncoding, laxFormat } = schema._zod.bag;
+	const { minimum, maximum, format, patterns, contentEncoding, laxFormat } = aggregateChecks(schema);
 	if (typeof minimum === "number") json.minLength = minimum;
 	if (typeof maximum === "number") json.maxLength = maximum;
 	if (format) {
@@ -4122,7 +4381,7 @@ var stringProcessor = (schema, ctx, _json, _params) => {
 	}
 	if (contentEncoding) json.contentEncoding = contentEncoding;
 	if (patterns && patterns.size > 0) {
-		const patternList = [...patterns];
+		const patternList = [...patterns].map(exactPattern);
 		if (patternList.length === 1) json.pattern = patternList[0].source;
 		else if (patternList.length > 1) json.allOf = [...patternList.map((regex) => ({
 			...ctx.target === "draft-07" || ctx.target === "draft-04" || ctx.target === "openapi-3.0" ? { type: "string" } : {},
@@ -4132,9 +4391,8 @@ var stringProcessor = (schema, ctx, _json, _params) => {
 };
 var numberProcessor = (schema, ctx, _json, params) => {
 	const json = _json;
-	const { minimum, maximum, format, multipleOf, exclusiveMaximum, exclusiveMinimum } = schema._zod.bag;
-	if (typeof format === "string" && format.includes("int")) json.type = "integer";
-	else json.type = "number";
+	const { minimum, maximum, multipleOf, exclusiveMaximum, exclusiveMinimum, isInt } = aggregateChecks(schema);
+	json.type = isInt ? "integer" : "number";
 	const exMin = typeof exclusiveMinimum === "number" && exclusiveMinimum >= (minimum ?? Number.NEGATIVE_INFINITY);
 	const exMax = typeof exclusiveMaximum === "number" && exclusiveMaximum <= (maximum ?? Number.POSITIVE_INFINITY);
 	const legacy = ctx.target === "draft-04" || ctx.target === "openapi-3.0";
@@ -4150,9 +4408,13 @@ var numberProcessor = (schema, ctx, _json, params) => {
 			json.exclusiveMaximum = true;
 		} else json.exclusiveMaximum = exclusiveMaximum;
 	} else if (typeof maximum === "number") json.maximum = maximum;
-	if (typeof multipleOf === "number") {
-		if (Number.isFinite(multipleOf) && multipleOf !== 0) json.multipleOf = Math.abs(multipleOf);
-		else handleUnrepresentable(schema, ctx, json, params, `A multipleOf divisor of ${multipleOf} cannot be represented in JSON Schema`);
+	if (multipleOf) {
+		const divisors = /* @__PURE__ */ new Set();
+		for (const divisor of multipleOf) if (Number.isFinite(divisor) && divisor !== 0) divisors.add(Math.abs(divisor));
+		else handleUnrepresentable(schema, ctx, json, params, `A multipleOf divisor of ${divisor} cannot be represented in JSON Schema`);
+		const [first, ...rest] = divisors;
+		if (first !== void 0) json.multipleOf = first;
+		if (rest.length) json.allOf = [...json.allOf ?? [], ...rest.map((m) => ({ multipleOf: m }))];
 	}
 };
 var booleanProcessor = (_schema, _ctx, json, _params) => {
@@ -4207,11 +4469,11 @@ var transformProcessor = (schema, ctx, json, params) => {
 var arrayProcessor = (schema, ctx, _json, params) => {
 	const json = _json;
 	const def = schema._zod.def;
-	const { minimum, maximum } = schema._zod.bag;
+	const { minimum, maximum } = aggregateChecks(schema);
 	if (typeof minimum === "number") json.minItems = minimum;
 	if (typeof maximum === "number") json.maxItems = maximum;
 	json.type = "array";
-	json.items = process$1(def.element, ctx, {
+	json.items = processSchema(def.element, ctx, {
 		...params,
 		path: [...params.path, "items"]
 	});
@@ -4229,7 +4491,7 @@ var objectProcessor = (schema, ctx, _json, params) => {
 	if (Object.getOwnPropertySymbols(shape).length && handleUnrepresentable(schema, ctx, json, params, "Symbol keys cannot be represented in JSON Schema")) return;
 	json.type = "object";
 	json.properties = {};
-	for (const key in shape) assignProp(json.properties, key, process$1(shape[key], ctx, {
+	for (const key in shape) assignProp(json.properties, key, processSchema(shape[key], ctx, {
 		...params,
 		path: [
 			...params.path,
@@ -4237,17 +4499,16 @@ var objectProcessor = (schema, ctx, _json, params) => {
 			key
 		]
 	}));
-	const allKeys = new Set(Object.keys(shape));
-	const requiredKeys = new Set([...allKeys].filter((key) => {
+	const requiredKeys = [];
+	for (const key of Object.keys(shape)) {
 		const field = def.shape[key];
-		if (ctx.io === "input") return inputOptin(field) === void 0;
-		else return field._zod.optout === void 0;
-	}));
-	if (requiredKeys.size > 0) json.required = Array.from(requiredKeys);
+		if (ctx.io === "input" ? inputOptin(field) === void 0 : field._zod.optout === void 0) requiredKeys.push(key);
+	}
+	if (requiredKeys.length > 0) json.required = requiredKeys;
 	if (def.catchall?._zod.def.type === "never") json.additionalProperties = false;
 	else if (!def.catchall) {
 		if (ctx.io === "output") json.additionalProperties = false;
-	} else if (def.catchall) json.additionalProperties = process$1(def.catchall, ctx, {
+	} else if (def.catchall) json.additionalProperties = processSchema(def.catchall, ctx, {
 		...params,
 		path: [...params.path, "additionalProperties"]
 	});
@@ -4255,7 +4516,7 @@ var objectProcessor = (schema, ctx, _json, params) => {
 var unionProcessor = (schema, ctx, json, params) => {
 	const def = schema._zod.def;
 	const isExclusive = def.inclusive === false;
-	const options = def.options.map((x, i) => process$1(x, ctx, {
+	const options = def.options.map((x, i) => processSchema(x, ctx, {
 		...params,
 		path: [
 			...params.path,
@@ -4268,7 +4529,7 @@ var unionProcessor = (schema, ctx, json, params) => {
 };
 var intersectionProcessor = (schema, ctx, json, params) => {
 	const def = schema._zod.def;
-	const a = process$1(def.left, ctx, {
+	const a = processSchema(def.left, ctx, {
 		...params,
 		path: [
 			...params.path,
@@ -4276,7 +4537,7 @@ var intersectionProcessor = (schema, ctx, json, params) => {
 			0
 		]
 	});
-	const b = process$1(def.right, ctx, {
+	const b = processSchema(def.right, ctx, {
 		...params,
 		path: [
 			...params.path,
@@ -4352,9 +4613,9 @@ var recordProcessor = (schema, ctx, _json, params) => {
 	const def = schema._zod.def;
 	json.type = "object";
 	const keyType = def.keyType;
-	const patterns = keyType._zod.bag?.patterns;
+	const patterns = aggregateChecks(keyType).patterns;
 	if (def.mode === "loose" && patterns && patterns.size > 0) {
-		const valueSchema = process$1(def.valueType, ctx, {
+		const valueSchema = processSchema(def.valueType, ctx, {
 			...params,
 			path: [
 				...params.path,
@@ -4363,10 +4624,10 @@ var recordProcessor = (schema, ctx, _json, params) => {
 			]
 		});
 		json.patternProperties = {};
-		for (const pattern of patterns) assignProp(json.patternProperties, pattern.source, valueSchema);
+		for (const pattern of patterns) assignProp(json.patternProperties, exactPattern(pattern).source, valueSchema);
 	} else {
 		if (ctx.target === "draft-07" || ctx.target === "draft-2020-12") {
-			json.propertyNames = process$1(def.keyType, ctx, {
+			json.propertyNames = processSchema(def.keyType, ctx, {
 				...params,
 				path: [...params.path, "propertyNames"]
 			});
@@ -4378,7 +4639,7 @@ var recordProcessor = (schema, ctx, _json, params) => {
 			}
 			pending.push(schema);
 		}
-		json.additionalProperties = process$1(def.valueType, ctx, {
+		json.additionalProperties = processSchema(def.valueType, ctx, {
 			...params,
 			path: [...params.path, "additionalProperties"]
 		});
@@ -4392,7 +4653,7 @@ var recordProcessor = (schema, ctx, _json, params) => {
 };
 var nullableProcessor = (schema, ctx, json, params) => {
 	const def = schema._zod.def;
-	const inner = process$1(def.innerType, ctx, params);
+	const inner = processSchema(def.innerType, ctx, params);
 	const seen = ctx.seen.get(schema);
 	if (ctx.target === "openapi-3.0") {
 		seen.ref = def.innerType;
@@ -4401,7 +4662,7 @@ var nullableProcessor = (schema, ctx, json, params) => {
 };
 var nonoptionalProcessor = (schema, ctx, _json, params) => {
 	const def = schema._zod.def;
-	process$1(def.innerType, ctx, params);
+	processSchema(def.innerType, ctx, params);
 	const seen = ctx.seen.get(schema);
 	seen.ref = def.innerType;
 };
@@ -4422,7 +4683,7 @@ function serializeDefaultValue(value, schema, ctx, json, params) {
 }
 var defaultProcessor = (schema, ctx, json, params) => {
 	const def = schema._zod.def;
-	process$1(def.innerType, ctx, params);
+	processSchema(def.innerType, ctx, params);
 	const seen = ctx.seen.get(schema);
 	seen.ref = def.innerType;
 	const value = serializeDefaultValue(def.defaultValue, schema, ctx, json, params);
@@ -4430,7 +4691,7 @@ var defaultProcessor = (schema, ctx, json, params) => {
 };
 var prefaultProcessor = (schema, ctx, json, params) => {
 	const def = schema._zod.def;
-	process$1(def.innerType, ctx, params);
+	processSchema(def.innerType, ctx, params);
 	const seen = ctx.seen.get(schema);
 	seen.ref = def.innerType;
 	if (ctx.io !== "input") return;
@@ -4439,7 +4700,7 @@ var prefaultProcessor = (schema, ctx, json, params) => {
 };
 var catchProcessor = (schema, ctx, json, params) => {
 	const def = schema._zod.def;
-	process$1(def.innerType, ctx, params);
+	processSchema(def.innerType, ctx, params);
 	const seen = ctx.seen.get(schema);
 	seen.ref = def.innerType;
 	let catchValue;
@@ -4455,25 +4716,25 @@ var pipeProcessor = (schema, ctx, _json, params) => {
 	const def = schema._zod.def;
 	const inIsTransform = def.in._zod.traits.has("$ZodTransform");
 	const innerType = ctx.io === "input" ? inIsTransform ? def.out : def.in : def.out;
-	process$1(innerType, ctx, params);
+	processSchema(innerType, ctx, params);
 	const seen = ctx.seen.get(schema);
 	seen.ref = innerType;
 };
 var readonlyProcessor = (schema, ctx, json, params) => {
 	const def = schema._zod.def;
-	process$1(def.innerType, ctx, params);
+	processSchema(def.innerType, ctx, params);
 	const seen = ctx.seen.get(schema);
 	seen.ref = def.innerType;
 	json.readOnly = true;
 };
 var optionalProcessor = (schema, ctx, _json, params) => {
 	const def = schema._zod.def;
-	process$1(def.innerType, ctx, params);
+	processSchema(def.innerType, ctx, params);
 	const seen = ctx.seen.get(schema);
 	seen.ref = def.innerType;
 };
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/classic/errors.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key, make) {
 	Object.defineProperty(proto, key, {
@@ -4523,7 +4784,7 @@ var initializer = (inst, issues) => {
 };
 var ZodRealError = /*@__PURE__*/ $constructor("ZodError", initializer, void 0, { Parent: Error });
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/classic/parse.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/parse.js
 var parse$1 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -4537,7 +4798,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 //#endregion
-//#region node_modules/.pnpm/zod@4.5.4/node_modules/zod/v4/classic/schemas.js
+//#region node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
 	if (!globalConfig.localeError) config(en_default());
 }
@@ -4673,6 +4934,12 @@ var ZodType = /*@__PURE__*/ $constructor("ZodType", (inst, def) => {
 	set spa(value) {
 		own(this, "spa", value);
 	},
+	validate(data, params) {
+		return validate(this, data, params);
+	},
+	validateAsync(data, params) {
+		return validateAsync$1(this, data, params);
+	},
 	encode: function _encode(data, params) {
 		return encode(this, data, params, { callee: _encode });
 	},
@@ -4712,10 +4979,10 @@ var _ZodString = /*@__PURE__*/ $constructor("_ZodString", (inst, def) => {
 	$ZodString.init(inst, def);
 	ZodType.init(inst, def);
 	inst._zod.processJSONSchema = (ctx, json, params) => stringProcessor(inst, ctx, json, params);
-	const bag = inst._zod.bag;
-	inst.format = bag.format ?? null;
-	inst.minLength = bag.minimum ?? null;
-	inst.maxLength = bag.maximum ?? null;
+}, /*@__PURE__*/ derived({
+	format: (inst) => aggregateChecks(inst).format ?? null,
+	minLength: (inst) => aggregateChecks(inst).minimum ?? null,
+	maxLength: (inst) => aggregateChecks(inst).maximum ?? null
 }, {
 	regex(...args) {
 		return this.check(/* @__PURE__ */ _regex(...args));
@@ -4762,7 +5029,7 @@ var _ZodString = /*@__PURE__*/ $constructor("_ZodString", (inst, def) => {
 	slugify() {
 		return this.check(/* @__PURE__ */ _slugify());
 	}
-});
+}));
 var ZodString = /*@__PURE__*/ $constructor("ZodString", (inst, def) => {
 	$ZodString.init(inst, def);
 	_ZodString.init(inst, def);
@@ -4954,12 +5221,21 @@ var ZodNumber = /*@__PURE__*/ $constructor("ZodNumber", (inst, def) => {
 	$ZodNumber.init(inst, def);
 	ZodType.init(inst, def);
 	inst._zod.processJSONSchema = (ctx, json, params) => numberProcessor(inst, ctx, json, params);
-	const bag = inst._zod.bag;
-	inst.minValue = Math.max(bag.minimum ?? Number.NEGATIVE_INFINITY, bag.exclusiveMinimum ?? Number.NEGATIVE_INFINITY) ?? null;
-	inst.maxValue = Math.min(bag.maximum ?? Number.POSITIVE_INFINITY, bag.exclusiveMaximum ?? Number.POSITIVE_INFINITY) ?? null;
-	inst.isInt = (bag.format ?? "").includes("int") || Number.isSafeInteger(bag.multipleOf ?? .5);
 	inst.isFinite = true;
-	inst.format = bag.format ?? null;
+}, /*@__PURE__*/ derived({
+	minValue: (inst) => {
+		const { minimum, exclusiveMinimum } = aggregateChecks(inst);
+		return Math.max(minimum ?? Number.NEGATIVE_INFINITY, exclusiveMinimum ?? Number.NEGATIVE_INFINITY);
+	},
+	maxValue: (inst) => {
+		const { maximum, exclusiveMaximum } = aggregateChecks(inst);
+		return Math.min(maximum ?? Number.POSITIVE_INFINITY, exclusiveMaximum ?? Number.POSITIVE_INFINITY);
+	},
+	isInt: (inst) => {
+		const { isInt, multipleOf } = aggregateChecks(inst);
+		return !!isInt || !!multipleOf?.some(Number.isSafeInteger);
+	},
+	format: (inst) => aggregateChecks(inst).format ?? null
 }, {
 	gt(value, params) {
 		return this.check(/* @__PURE__ */ _gt(value, params));
@@ -5006,7 +5282,7 @@ var ZodNumber = /*@__PURE__*/ $constructor("ZodNumber", (inst, def) => {
 	finite() {
 		return this;
 	}
-});
+}));
 function number(params) {
 	return /* @__PURE__ */ _number(ZodNumber, params);
 }
@@ -5078,34 +5354,19 @@ var ZodObject = /*@__PURE__*/ $constructor("ZodObject", (inst, def) => {
 		return _enum(Object.keys(this._zod.def.shape));
 	},
 	catchall(catchall) {
-		return this.clone({
-			...this._zod.def,
-			catchall
-		});
+		return this.clone(mergeDefs(this._zod.def, { catchall }));
 	},
 	passthrough() {
-		return this.clone({
-			...this._zod.def,
-			catchall: unknown()
-		});
+		return this.clone(mergeDefs(this._zod.def, { catchall: unknown() }));
 	},
 	loose() {
-		return this.clone({
-			...this._zod.def,
-			catchall: unknown()
-		});
+		return this.clone(mergeDefs(this._zod.def, { catchall: unknown() }));
 	},
 	strict() {
-		return this.clone({
-			...this._zod.def,
-			catchall: never()
-		});
+		return this.clone(mergeDefs(this._zod.def, { catchall: never() }));
 	},
 	strip() {
-		return this.clone({
-			...this._zod.def,
-			catchall: void 0
-		});
+		return this.clone(mergeDefs(this._zod.def, { catchall: void 0 }));
 	},
 	extend(incoming) {
 		return extend(this, incoming);
@@ -5203,7 +5464,7 @@ var ZodEnum = /*@__PURE__*/ $constructor("ZodEnum", (inst, def) => {
 	ZodType.init(inst, def);
 	inst._zod.processJSONSchema = (ctx, json, params) => enumProcessor(inst, ctx, json, params);
 	inst.enum = def.entries;
-	inst.options = Object.values(def.entries);
+	inst.options = [...inst._zod.values];
 	const keys = new Set(Object.keys(def.entries));
 	inst.extract = (values, params) => {
 		const newEntries = {};
@@ -5417,7 +5678,7 @@ function superRefine(fn, params) {
 	return /* @__PURE__ */ _superRefine(fn, params);
 }
 //#endregion
-//#region node_modules/.pnpm/@intentic+base@1.431.0/node_modules/@intentic/base/dist/json.js
+//#region node_modules/.pnpm/@intentic+base@1.469.0/node_modules/@intentic/base/dist/json.js
 var parseJsonOr = (text, fallback) => {
 	try {
 		return JSON.parse(text);
@@ -5427,8 +5688,265 @@ var parseJsonOr = (text, fallback) => {
 	}
 };
 //#endregion
-//#region node_modules/.pnpm/@intentic+base@1.431.0/node_modules/@intentic/base/dist/text/escape.js
+//#region node_modules/.pnpm/@intentic+base@1.469.0/node_modules/@intentic/base/dist/node/fs.js
+var readTextIfExists = async (path) => await readFile(path, "utf8").catch(undefinedIfMissing);
+var fileLock = keyedLock();
+var queueOnFile = (path, task) => fileLock(resolve(path), task);
+var TRANSIENT_RENAME = /* @__PURE__ */ new Set([
+	"EPERM",
+	"EACCES",
+	"EBUSY"
+]);
+var RENAME_ATTEMPTS = 10;
+var RENAME_RETRY_MS = 25;
+var renameOver = async (from, to, attempts = RENAME_ATTEMPTS) => {
+	for (let attempt = 1;; attempt++) try {
+		await rename(from, to);
+		return;
+	} catch (error) {
+		if (process.platform !== "win32" || attempt >= attempts || !TRANSIENT_RENAME.has(error.code ?? "")) throw error;
+		await setTimeout$1(RENAME_RETRY_MS);
+	}
+};
+var stagingOf = (path) => join(dirname(path), `.${basename(path)}.${randomBytes(6).toString("hex")}.tmp`);
+var writeStaged = async (staging, write, mode, durable) => {
+	const handle = await open(staging, "w", mode);
+	try {
+		await write(handle);
+		if (durable) await handle.sync();
+	} finally {
+		await handle.close();
+	}
+};
+var directoriesToSync = (dirs, upTo) => {
+	const top = upTo === void 0 ? void 0 : resolve(upTo);
+	const seen = /* @__PURE__ */ new Set();
+	for (const dir of dirs) for (let directory = resolve(dir); !seen.has(directory); directory = dirname(directory)) {
+		seen.add(directory);
+		const parent = dirname(directory);
+		if (top === void 0 || directory === top || parent === directory || !isUnder(top, directory)) break;
+	}
+	return [...seen];
+};
+var isUnder = (top, path) => path === top || path.startsWith(top.endsWith("/") ? top : `${top}/`);
+var syncDirectories = async (dirs, options = {}) => {
+	if (process.platform === "win32") return;
+	for (const directory of directoriesToSync(dirs, options.upTo)) await syncOne(directory);
+};
+var syncOne = async (directory) => {
+	let handle;
+	try {
+		handle = await open(directory, "r");
+		await handle.sync();
+	} catch {} finally {
+		await handle?.close().catch(() => void 0);
+	}
+};
+var replaceAtomically = async (path, write, mode, options) => {
+	const staging = stagingOf(path);
+	await mkdir(dirname(path), { recursive: true });
+	try {
+		await writeStaged(staging, write, mode, options.durable === true);
+		if (options.owner !== void 0) await chown(staging, options.owner.uid, options.owner.gid);
+		if (mode !== void 0) await chmod(staging, mode);
+		await renameOver(staging, path);
+	} finally {
+		await rm(staging, { force: true });
+	}
+	if (options.durable === true) await syncDirectories([dirname(path)], options.syncUpTo === void 0 ? {} : { upTo: options.syncUpTo });
+};
+var writeFileAtomic = async (path, content, mode, options = {}) => await replaceAtomically(path, async (handle) => await handle.writeFile(content), mode, options);
+//#endregion
+//#region node_modules/.pnpm/@intentic+base@1.469.0/node_modules/@intentic/base/dist/text/tokens.js
+var PUNCT = 0;
+var UPPER = 1;
+var LOWER = 2;
+var DIGIT = 3;
+var SPACE = 4;
+var NEWLINE = 5;
+var DENSE = 6;
+var SYMBOL = 7;
+var ACCENTED = 8;
+var TRAIL = 9;
+var SCRIPT = 10;
+var WIDE_RANGES = [
+	[
+		133,
+		133,
+		NEWLINE
+	],
+	[
+		160,
+		160,
+		SPACE
+	],
+	[
+		170,
+		170,
+		ACCENTED
+	],
+	[
+		181,
+		181,
+		ACCENTED
+	],
+	[
+		186,
+		186,
+		ACCENTED
+	],
+	[
+		192,
+		214,
+		ACCENTED
+	],
+	[
+		216,
+		246,
+		ACCENTED
+	],
+	[
+		248,
+		591,
+		ACCENTED
+	],
+	[
+		880,
+		1327,
+		SCRIPT
+	],
+	[
+		1329,
+		1423,
+		SCRIPT
+	],
+	[
+		1488,
+		1791,
+		SCRIPT
+	],
+	[
+		2304,
+		3583,
+		SCRIPT
+	],
+	[
+		7680,
+		7935,
+		ACCENTED
+	],
+	[
+		7936,
+		8191,
+		SCRIPT
+	],
+	[
+		8192,
+		8202,
+		SPACE
+	],
+	[
+		8232,
+		8233,
+		NEWLINE
+	],
+	[
+		8239,
+		8239,
+		SPACE
+	],
+	[
+		8287,
+		8287,
+		SPACE
+	],
+	[
+		12288,
+		12288,
+		SPACE
+	],
+	[
+		12352,
+		12543,
+		DENSE
+	],
+	[
+		13312,
+		40959,
+		DENSE
+	],
+	[
+		44032,
+		55215,
+		DENSE
+	],
+	[
+		56320,
+		57343,
+		TRAIL
+	],
+	[
+		63744,
+		64255,
+		DENSE
+	],
+	[
+		65382,
+		65500,
+		DENSE
+	]
+];
+var asciiClass = (code) => {
+	if (code >= 65 && code <= 90) return UPPER;
+	if (code >= 97 && code <= 122) return LOWER;
+	if (code >= 48 && code <= 57) return DIGIT;
+	if (code === 10 || code === 13) return NEWLINE;
+	return code === 32 || code === 9 || code === 11 || code === 12 ? SPACE : PUNCT;
+};
+var CLASSES = (/* @__PURE__ */ new Uint8Array(65536)).fill(SYMBOL);
+for (let code = 0; code < 128; code += 1) CLASSES[code] = asciiClass(code);
+for (const [low, high, kind] of WIDE_RANGES) CLASSES.fill(kind, low, high + 1);
+//#endregion
+//#region node_modules/.pnpm/@intentic+base@1.469.0/node_modules/@intentic/base/dist/text/escape.js
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+//#endregion
+//#region node_modules/.pnpm/@intentic+base@1.469.0/node_modules/@intentic/base/dist/format.js
+var SIZE_UNITS = [
+	"B",
+	"KB",
+	"MB",
+	"GB"
+];
+var sizeLabel = (bytes) => {
+	const index = Math.min(SIZE_UNITS.length - 1, bytes === 0 ? 0 : Math.floor(Math.log(bytes) / Math.log(1024)));
+	return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${SIZE_UNITS[index]}`;
+};
+var plural = (count, one, many) => `${count} ${count === 1 ? one : many ?? (/(s|x|z|ch|sh)$/.test(one) ? `${one}es` : `${one}s`)}`;
+//#endregion
+//#region src/chores/digest.ts
+var FNV_OFFSET = 2166136261;
+var FNV_PRIME = 16777619;
+var digestOf = (...parts) => {
+	const input = parts.join(`\u0000`);
+	let hash = FNV_OFFSET;
+	for (let index = 0; index < input.length; index++) {
+		hash = ((hash ^ input.charCodeAt(index)) >>> 0) * FNV_PRIME;
+		hash >>>= 0;
+	}
+	return hash.toString(36).padStart(7, `0`);
+};
+var bucketOf = (count) => count <= 0 ? -1 : Math.floor(Math.log2(count));
+//#endregion
+//#region src/chores/prompt.ts
+var composeAsk = ({ subject, why, diagnosis, goal, invariants, done }) => [
+	subject,
+	`Why: ${why} ${diagnosis}`,
+	goal,
+	`${invariants} ${done}`
+].join(`\n\n`);
+var TRIAGE_NOTE = "The measurement woke you; it did not decide anything. Read the repository before you touch it, and treat every finding as a claim to verify rather than a task to execute. If a finding is wrong, say why in one line and leave it. A run that verifies ten and fixes two is a good run.";
+var CHORE_INVARIANTS = "Keep it mechanical and separately explainable: nothing lands that you could not justify on its own line of the summary. Do not reformat, rename or \"while I was in here\" anything the finding did not name. Before you finish, run the type-check and tests of what you changed (its package, the test files that cover it), not the whole repository's; if you cannot make them pass, leave the change out and say so.";
+var REPORT_INVARIANTS = "Change nothing. This is a survey: the output is your findings, cited file:line, and a recommendation the owner can act on or dismiss. Where you would propose an edit, describe it and where it would go instead of making it.";
 //#endregion
 //#region src/chores/stack.ts
 var UI_FRAMEWORKS = [
@@ -5608,13 +6126,630 @@ var componentStem = (path) => {
 	return stem.length >= MIN_STEM ? stem : base;
 };
 //#endregion
+//#region src/chores/chores.ts
+var DAY_MS$1 = 864e5;
+var repoLabel = (repo) => repo === `root` || repo === `` ? `the workspace root repository` : repo;
+var whereOf = (finding) => finding.standalone === void 0 ? `` : ` in ${finding.standalone}`;
+var identityOf = (finding, identity) => finding.standalone === void 0 ? identity : `${finding.standalone}:${identity}`;
+var outdatedLine = (entry) => `${entry.kind} · ${entry.name}${whereOf(entry)} ${entry.current} → ${entry.latest}`;
+var factsOf = (context, id) => {
+	const probe = context.probes.get(id);
+	if (probe?.state !== `ok` || probe.facts === void 0 || probe.facts.id !== id) return;
+	return probe.facts;
+};
+var BLOCKING = /* @__PURE__ */ new Set([`critical`, `high`]);
+var security = {
+	id: `security-advisories`,
+	title: `Patch security advisories`,
+	icon: `shield`,
+	description: `Published advisories against this dependency tree, and the ones whose fix is a version bump.`,
+	kind: `carrying`,
+	criterion: `pnpm audit reports an advisory of high or critical severity against the resolved tree, or against a package the workspace leaves out.`,
+	applies: (signals) => signals.shape.lockfile ? void 0 : `no lockfile`,
+	stance: `act`,
+	needs: [`audit`],
+	cadenceMs: 0,
+	automation: {
+		cron: `0 4 * * *`,
+		note: `nightly · high + critical only`
+	},
+	assess: (context) => {
+		const facts = factsOf(context, `audit`);
+		if (facts === void 0) return;
+		const blocking = facts.advisories.filter((advisory) => BLOCKING.has(advisory.severity));
+		if (blocking.length === 0) return;
+		const production = blocking.filter((advisory) => !advisory.dev);
+		const patchable = blocking.filter((advisory) => advisory.patched !== void 0);
+		return {
+			headline: `${plural(blocking.length, `advisory`, `advisories`)}, ${patchable.length} with a published fix`,
+			detail: blocking.toSorted((left, right) => left.name.localeCompare(right.name)).map((advisory) => `${advisory.severity} · ${advisory.name}${whereOf(advisory)}, ${advisory.title}${advisory.patched === void 0 ? ` (no patch yet)` : ``}`),
+			digest: digestOf(...blocking.map((advisory) => identityOf(advisory, `${advisory.name}@${advisory.severity}`)).toSorted()),
+			severity: production.length > 0 ? `warning` : `info`,
+			why: `pnpm audit reports ${plural(blocking.length, `high or critical advisory`, `high or critical advisories`)} against ${repoLabel(context.repo)}, ${production.length} reaching a production dependency path, ${patchable.length} with a published patched range: ${blocking.map((advisory) => `${advisory.name}${whereOf(advisory)} (${advisory.severity}${advisory.dev ? `, dev-only` : ``}${advisory.patched === void 0 ? `, no patch` : `, fixed in ${advisory.patched}`})`).join(`; `)}.`
+		};
+	},
+	diagnosis: `An advisory with a published fix is a version bump someone has to actually make; one without is a risk to decide about.`,
+	goal: "For each advisory, establish whether this workspace reaches the vulnerable code path at all: a transitive dependency of a build-time tool is a different problem from one in a running service. Where the fix is a version bump the lockfile can absorb, make it. Where it needs a real upgrade or has no patch published, leave it and say what it would take. Never rewrite application code to route around a CVE. An advisory named \"in <folder>\" is in a package the pnpm workspace leaves out and installs on its own: bump it in that folder's package.json, and check it by auditing a scratch copy of the folder (`pnpm install --lockfile-only --ignore-workspace`, then `pnpm audit --ignore-workspace`), never by leaving a lockfile in it.",
+	done: "Done when `pnpm audit`, and the scratch-copy audit of any folder you touched, reports fewer high/critical advisories than it did, and the type-check and tests of what it changed pass."
+};
+var OUTDATED_NOISE_FLOOR = 20;
+var dependencies = {
+	id: `dependencies-outdated`,
+	title: `Update dependencies`,
+	icon: `arrow-circle-up`,
+	description: `How far behind the registry this tree has drifted, and which majors are waiting.`,
+	kind: `accruing`,
+	criterion: `A dependency is a major version behind, or ${OUTDATED_NOISE_FLOOR} or more are behind by any amount.`,
+	applies: (signals) => signals.shape.packageManifest ? void 0 : `no package.json`,
+	stance: `act`,
+	needs: [`outdated`],
+	cadenceMs: 30 * DAY_MS$1,
+	assess: (context) => {
+		const facts = factsOf(context, `outdated`);
+		if (facts === void 0) return;
+		const majors = facts.packages.filter((entry) => entry.kind === `major`);
+		if (majors.length === 0 && facts.packages.length < OUTDATED_NOISE_FLOOR) return;
+		return {
+			headline: majors.length === 0 ? `${plural(facts.packages.length, `package`)} behind` : `${plural(majors.length, `major`)} waiting, ${facts.packages.length} behind in total`,
+			detail: majors.toSorted((left, right) => left.name.localeCompare(right.name)).map(outdatedLine),
+			digest: digestOf(...majors.map((entry) => identityOf(entry, `${entry.name}@${entry.latest}`)).toSorted(), `total:${bucketOf(facts.packages.length)}`),
+			severity: `info`,
+			why: `pnpm outdated reports ${plural(facts.packages.length, `dependency`, `dependencies`)} behind the registry in ${repoLabel(context.repo)}, ${majors.length} of them by a major version${majors.length === 0 ? `` : `: ${majors.map((entry) => `${entry.name}${whereOf(entry)} ${entry.current} → ${entry.latest}`).join(`; `)}`}.`
+		};
+	},
+	diagnosis: `Version drift is cheap to fix continuously and expensive to fix in one go, because the majors start depending on each other.`,
+	goal: "Take the patch and minor upgrades in one pass: those are what the lockfile can absorb without argument. Then take the majors ONE AT A TIME, reading each one's changelog for breaking changes before you touch anything, and stop at the first one that needs more than a mechanical fix: leave it, and say what it would take. Do not batch majors; a failing test after eight of them is a bisect nobody wanted. Where a manifest says `catalog:`, the version lives in the catalog in pnpm-workspace.yaml: bump it there, once, then `pnpm install`. A dependency named \"in <folder>\" is in a package the workspace leaves out and installs on its own, so it is bumped in that folder's package.json.",
+	done: `Done when the type-check and tests of what it changed pass, and your summary names every major you took and every one you left, with the reason.`
+};
+var deadCode = {
+	id: `dead-code`,
+	title: `Clear out dead code`,
+	icon: `trash`,
+	description: `Files, exports and dependencies nothing in this repository references any more.`,
+	kind: `accruing`,
+	criterion: `knip reports at least one unreferenced file, export or dependency.`,
+	applies: (signals) => signals.shape.packageManifest ? void 0 : `no package.json`,
+	stance: `act`,
+	needs: [`knip`],
+	cadenceMs: 14 * DAY_MS$1,
+	automation: {
+		cron: `0 3 * * *`,
+		note: `nightly · wakes only on findings`
+	},
+	assess: (context) => {
+		const facts = factsOf(context, `knip`);
+		if (facts === void 0) return;
+		const { files, exports, types, dependencies: unusedDeps, devDependencies, sample } = facts.deadCode;
+		if (files + exports + types + unusedDeps + devDependencies === 0) return;
+		return {
+			headline: `${plural(files, `unreferenced file`)}, ${plural(exports + types, `unused export`)}, ${plural(unusedDeps + devDependencies, `unused dependency`, `unused dependencies`)}`,
+			detail: sample.map((path) => `unreferenced · ${path}`),
+			digest: digestOf(...sample.toSorted(), `exports:${bucketOf(exports + types)}`, `deps:${bucketOf(unusedDeps + devDependencies)}`),
+			severity: `info`,
+			why: `knip reports ${plural(files, `unreferenced file`)}, ${exports + types} unused exports and ${unusedDeps + devDependencies} unused dependencies in ${repoLabel(context.repo)}${sample.length === 0 ? `` : `, among them ${sample.join(`, `)}`}.`
+		};
+	},
+	diagnosis: `Code nothing reaches still has to be read, type-checked and kept compiling by everyone who works nearby.`,
+	goal: "Re-run knip yourself first: this measurement is hours old and the tree has moved. Then check each finding against how the file is actually used: knip is confidently wrong about anything reachable from OUTSIDE the repository, which means a package's public entry points, files a bundler or framework loads by convention, and types consumed only by a downstream package. Delete what is genuinely unreachable. Leave the false positives and list them in one line each, so the next run's reader knows they were considered rather than missed.",
+	done: `Done when knip reports fewer findings, the type-check and tests of what it changed pass, and nothing you deleted is reachable from another package.`
+};
+var DUPLICATION_FLOOR = 5;
+var duplication = {
+	id: `duplication`,
+	title: `Find duplication worth collapsing`,
+	icon: `clone`,
+	description: `Copy-paste that has grown to ${DUPLICATION_FLOOR}% of the tree. Reports only, extracting is a design call.`,
+	kind: `drifting`,
+	criterion: `jscpd reports ${DUPLICATION_FLOOR}% of the scanned tree or more duplicated.`,
+	stance: `report`,
+	needs: [`jscpd`],
+	cadenceMs: 30 * DAY_MS$1,
+	automation: {
+		cron: `0 3 * * 1`,
+		note: `weekly · wakes at ${DUPLICATION_FLOOR}% duplication or more`
+	},
+	assess: (context) => {
+		const facts = factsOf(context, `jscpd`);
+		if (facts === void 0 || facts.duplication.percentage < DUPLICATION_FLOOR) return;
+		const { percentage, clones, top } = facts.duplication;
+		return {
+			headline: `${percentage.toFixed(1)}% of the tree is duplicated, across ${plural(clones, `clone`)}`,
+			detail: top.map((clone) => `${clone.lines} lines · ${clone.first} ↔ ${clone.second}`),
+			digest: digestOf(`pct:${Math.round(percentage)}`, ...top.map((clone) => `${clone.first}|${clone.second}`).toSorted()),
+			severity: `info`,
+			why: `jscpd reports ${percentage.toFixed(1)}% duplication across ${plural(clones, `clone`)} in ${repoLabel(context.repo)}; the largest are ${top.map((clone) => `${clone.first} ↔ ${clone.second} (${clone.lines} lines)`).join(`; `)}.`
+		};
+	},
+	diagnosis: `Duplication only costs anything when the copies have to change together, and only some of it does.`,
+	goal: "Report the clones where the copies genuinely have to change together. For each: cite both file:line ranges, say what the shared concept actually is, and name where the extraction would live. Then say explicitly which of the reported clones you are NOT recommending against: generated files, deliberately repetitive tests, and lookalikes owned by different subsystems, so the next reader knows the list was triaged rather than truncated.",
+	done: `Done when every clone in the report has either a named extraction or a one-line reason it should stay.`
+};
+var MUTATION_FLOOR = 60;
+var testStrength = {
+	id: `test-strength`,
+	title: `Strengthen tests that would not notice a bug`,
+	icon: `list-check`,
+	description: `Whether the suite would actually fail if the code broke, which is a different question from whether it passes.`,
+	kind: `accruing`,
+	criterion: `Stryker's mutation score for the repo is under ${MUTATION_FLOOR}%.`,
+	stance: `act`,
+	needs: [`mutation`],
+	cadenceMs: 7 * DAY_MS$1,
+	assess: (context) => {
+		const facts = factsOf(context, `mutation`);
+		if (facts === void 0 || facts.mutation.score >= MUTATION_FLOOR) return;
+		const { score, killed, survived, survivors } = facts.mutation;
+		return {
+			headline: `${survived} injected faults went unnoticed, ${score}% of them caught`,
+			detail: survivors.map((one) => `${one.file}:${one.line} · ${one.mutator} → ${one.replacement} · survived`),
+			digest: digestOf(`bucket:${bucketOf(100 - score)}`, ...survivors.map((one) => `${one.file}:${one.line}`).toSorted()),
+			severity: `info`,
+			why: `Stryker caught ${killed} of ${killed + survived} injected faults in ${repoLabel(context.repo)} (${score}%), under the ${MUTATION_FLOOR}% floor. Code that can be changed with every test still passing: ${survivors.map((one) => `${one.file}:${one.line} (${one.mutator} → ${one.replacement})`).join(`; `)}.`
+		};
+	},
+	diagnosis: `Tests that run the code without checking what it produced pass whether or not the code is right, and no other check in this repository can tell the difference.`,
+	goal: "Take the survivors one at a time and, for each, decide which of two things it is. Either the mutation changes behaviour somebody depends on, in which case add the assertion that would have failed — usually at a BOUNDARY, and usually exact where the existing test was relational: pinning `bucketOf(0)` to its value catches what `not.toBe(bucketOf(1))` cannot. Or it is an equivalent mutant, code whose change genuinely cannot be observed, in which case say so and leave it. Do not chase the percentage: adding an assertion nobody needs to satisfy a number is exactly the ceremony this is meant to detect.",
+	done: `Done when every named survivor has either a new assertion that fails without the change, or a one-line note saying why it cannot be observed.`
+};
+var documentation = {
+	id: `documentation-refresh`,
+	title: `Document what nothing explains`,
+	icon: `file-edit`,
+	description: `Packages in this repository with no README, new ones first.`,
+	kind: `drifting`,
+	criterion: `A workspace package has no README.`,
+	applies: (signals) => signals.packages.length > 0 ? void 0 : `not a workspace`,
+	stance: `act`,
+	needs: [],
+	cadenceMs: 90 * DAY_MS$1,
+	assess: (context) => {
+		const undocumented = context.signals.packages.filter((entry) => !entry.documented);
+		if (undocumented.length === 0) return;
+		return {
+			headline: `${plural(undocumented.length, `package`)} of ${context.signals.packages.length} have no document`,
+			detail: undocumented.map((entry) => `${entry.name} · ${entry.dir}`),
+			digest: digestOf(...undocumented.map((entry) => entry.dir).toSorted()),
+			severity: `info`,
+			why: `${plural(undocumented.length, `package`)} of ${context.signals.packages.length} in ${repoLabel(context.repo)} have no README: ${undocumented.map((entry) => entry.dir).join(`, `)}.`
+		};
+	},
+	diagnosis: `A package nobody can read the shape of gets worked in by guesswork, and the guesses accumulate.`,
+	goal: "Follow this workspace's own documentation conventions: read them first, they are not optional and they are not generic. For each undocumented package, read the package before you write a word about it, and produce the document its conventions call for: what the package is FOR, how it fits the system, and which files matter. Explain at the module level. Never describe code line by line, and never document a package you did not read.",
+	done: `Done when every package you named has a document that a newcomer could use to find the file they need, and no other file changed.`
+};
+var NODE_EOL = {
+	16: `2023-09-11`,
+	18: `2025-04-30`,
+	20: `2026-04-30`,
+	22: `2027-04-30`,
+	24: `2028-04-30`
+};
+var EOL_HORIZON_MS = 90 * DAY_MS$1;
+var runtime = {
+	id: `runtime-eol`,
+	title: `Move off an end-of-life runtime`,
+	icon: `bolt`,
+	description: `Whether the Node this sandbox runs still receives security patches.`,
+	kind: `carrying`,
+	criterion: `The Node release this sandbox runs is past its end-of-life date, or within ${EOL_HORIZON_MS / DAY_MS$1} days of it.`,
+	applies: (signals) => signals.shape.packageManifest ? void 0 : `no package.json`,
+	stance: `act`,
+	needs: [],
+	cadenceMs: 0,
+	assess: (context) => {
+		const major = Number.parseInt(context.node.replace(/^v/, ``), 10);
+		const eol = NODE_EOL[major];
+		if (Number.isNaN(major) || eol === void 0) return;
+		const eolMs = Date.parse(`${eol}T00:00:00Z`);
+		if (context.nowMs < eolMs - EOL_HORIZON_MS) return;
+		const past = context.nowMs >= eolMs;
+		const days = Math.round(Math.abs(eolMs - context.nowMs) / DAY_MS$1);
+		const pinned = context.signals.packages.filter((entry) => entry.engines?.[`node`] !== void 0);
+		return {
+			headline: past ? `Node ${major} stopped receiving security patches ${days} days ago` : `Node ${major} reaches end of life in ${days} days`,
+			detail: [
+				`running · ${context.node}`,
+				`end of life · ${eol}`,
+				...pinned.map((entry) => `pinned · ${entry.name} requires node ${entry.engines?.[`node`] ?? ``}`)
+			],
+			digest: digestOf(`node:${major}`, past ? `eol` : `approaching`),
+			severity: past ? `warning` : `info`,
+			why: `This sandbox runs ${context.node}, and Node ${major} ${past ? `reached end of life on ${eol}` : `reaches end of life on ${eol}`}, ${plural(pinned.length, `package`)} in ${repoLabel(context.repo)} pin a node engine range.`
+		};
+	},
+	diagnosis: `An unsupported runtime stops receiving security patches, so every advisory against it stays open permanently.`,
+	goal: "Establish what actually pins this runtime: the image's own base, the workspace's nodeVersion, and each package's engines range. Propose the smallest move to a supported LTS, which of those pins have to change, in what order, and what is likely to break at that boundary. Make the pin changes that are mechanical; do NOT attempt the image rebuild itself.",
+	done: `Done when the pins name a supported release, the type-check and tests of what it changed pass on it, and anything needing a rebuild is named as such.`
+};
+var CATEGORIES = [
+	{
+		category: `date handling`,
+		members: [
+			`moment`,
+			`dayjs`,
+			`date-fns`,
+			`luxon`,
+			`js-joda`
+		]
+	},
+	{
+		category: `HTTP clients`,
+		members: [
+			`axios`,
+			`got`,
+			`node-fetch`,
+			`superagent`,
+			`undici`,
+			`request`
+		]
+	},
+	{
+		category: `schema validation`,
+		members: [
+			`zod`,
+			`yup`,
+			`joi`,
+			`ajv`,
+			`superstruct`,
+			`valibot`
+		]
+	},
+	{
+		category: `utility belts`,
+		members: [
+			`lodash`,
+			`underscore`,
+			`ramda`,
+			`remeda`
+		]
+	},
+	{
+		category: `state stores`,
+		members: [
+			`redux`,
+			`mobx`,
+			`zustand`,
+			`jotai`,
+			`recoil`,
+			`pinia`,
+			`valtio`
+		]
+	},
+	{
+		category: `UUID generation`,
+		members: [
+			`uuid`,
+			`nanoid`,
+			`cuid`,
+			`shortid`,
+			`ulid`
+		]
+	},
+	{
+		category: `test runners`,
+		members: [
+			`jest`,
+			`mocha`,
+			`ava`,
+			`tap`
+		]
+	}
+];
+var libraries = {
+	id: `library-overlap`,
+	title: `Settle on one library per job`,
+	icon: `box`,
+	description: `Two dependencies solving the same problem, both shipped, both maintained, one picked at random.`,
+	kind: `drifting`,
+	criterion: `Two or more installed dependencies do the same job.`,
+	applies: (signals) => signals.packages.length > 0 ? void 0 : `not a workspace`,
+	stance: `report`,
+	needs: [],
+	cadenceMs: 90 * DAY_MS$1,
+	assess: (context) => {
+		const installed = new Set(context.signals.packages.flatMap((entry) => [...entry.dependencies, ...entry.devDependencies]));
+		const collisions = CATEGORIES.map(({ category, members }) => ({
+			category,
+			found: members.filter((member) => installed.has(member))
+		})).filter(({ found }) => found.length > 1);
+		if (collisions.length === 0) return;
+		return {
+			headline: `${plural(collisions.length, `job`)} done by more than one library`,
+			detail: collisions.map(({ category, found }) => `${category} · ${found.join(`, `)}`),
+			digest: digestOf(...collisions.map(({ category, found }) => `${category}:${found.toSorted().join(`+`)}`).toSorted()),
+			severity: `info`,
+			why: `${repoLabel(context.repo)} depends on more than one library for the same job: ${collisions.map(({ category, found }) => `${category} (${found.join(`, `)})`).join(`; `)}.`
+		};
+	},
+	diagnosis: `Two libraries for one job means both ship, both need upgrading, and new code picks whichever the neighbouring file used.`,
+	goal: "For each overlapping pair, find out which one is actually used. How many call sites each has, whether one is a transitive dependency nobody chose, and whether either is unmaintained. Recommend the one to keep and estimate the migration honestly, including the call sites where the two libraries genuinely differ in behaviour. Where the overlap is deliberate or the second is only transitive, say so and close the question.",
+	done: `Done when every overlapping pair has a recommendation with a call-site count behind it, or a reason the overlap is fine.`
+};
+var DETAIL_LIMIT = 8;
+var FRAMEWORK_LABELS = UI_FRAMEWORKS.map((framework) => framework.label).join(`, `);
+var needsFramework = (signals) => frameworksOf(signals.shape.deps).length > 0 ? void 0 : `no ${FRAMEWORK_LABELS}`;
+var BUNDLE_SHARE_FLOOR = 50;
+var BUNDLE_MIN_ASSETS = 3;
+var stableAsset = (path) => path.replace(/[.-](?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{8,}(\.[a-z0-9]+)$/, `$1`);
+var bundleWeight = {
+	id: `bundle-weight`,
+	title: `Split what the browser downloads first`,
+	icon: `download`,
+	description: `What the last build put on disk, and whether it arrives as one download or several.`,
+	kind: `accruing`,
+	criterion: `A single asset is ${BUNDLE_SHARE_FLOOR}% or more of the build's total transfer size.`,
+	applies: needsFramework,
+	stance: `report`,
+	needs: [`bundle`],
+	cadenceMs: 30 * DAY_MS$1,
+	assess: (context) => {
+		const facts = factsOf(context, `bundle`);
+		if (facts === void 0) return;
+		const { assets, totalGzip, dir } = facts.bundle;
+		if (assets.length < BUNDLE_MIN_ASSETS || totalGzip === 0) return;
+		const ranked = assets.toSorted((left, right) => right.gzip - left.gzip);
+		const largest = ranked[0];
+		if (largest === void 0) return;
+		const share = largest.gzip / totalGzip * 100;
+		if (share < BUNDLE_SHARE_FLOOR) return;
+		return {
+			headline: `${largest.path} is ${Math.round(share)}% of the ${sizeLabel(totalGzip)} this build ships`,
+			detail: ranked.slice(0, DETAIL_LIMIT).map((asset) => `${sizeLabel(asset.gzip)} gzipped · ${asset.path} (${sizeLabel(asset.bytes)} on disk)`),
+			digest: digestOf(`total:${bucketOf(totalGzip)}`, ...ranked.slice(0, 5).map((asset) => stableAsset(asset.path)).toSorted()),
+			severity: `info`,
+			why: `The build output in ${dir}/ of ${repoLabel(context.repo)} is ${sizeLabel(totalGzip)} gzipped across ${plural(assets.length, `asset`)}, and ${largest.path} alone is ${sizeLabel(largest.gzip)} of it: ${Math.round(share)}%. The next largest are ${ranked.slice(1, 4).map((asset) => `${asset.path} (${sizeLabel(asset.gzip)})`).join(`, `)}. This is the last build someone ran, read off disk; nothing rebuilt it to measure.`
+		};
+	},
+	diagnosis: `Everything in the first chunk is downloaded and parsed before anything renders, whether or not the visitor needed it.`,
+	goal: "Find out what is actually IN the dominant chunk before proposing anything: the repository's own bundler can report this, and a recommendation made without it is guesswork. Then report the split worth making: which routes or features could load on demand, which dependencies are pulled in wholesale for one function, and which are only used behind an interaction nobody has yet had. Name the boundary for each and estimate what it saves. Where the chunk is genuinely all first-paint code, say so and close it.",
+	done: `Done when every recommendation names a specific import boundary and the bytes it would move out of the first download.`
+};
+var frameworkIdiom = {
+	id: `framework-idiom`,
+	title: `Finish the framework migrations`,
+	icon: `history`,
+	description: `Code still written the way the framework used to recommend, long after it stopped.`,
+	kind: `accruing`,
+	criterion: `A file uses a framework idiom that framework's own maintainers have replaced.`,
+	applies: needsFramework,
+	stance: `act`,
+	needs: [`ui`],
+	cadenceMs: 60 * DAY_MS$1,
+	assess: (context) => {
+		const facts = factsOf(context, `ui`);
+		if (facts === void 0) return;
+		const frameworks = new Set(frameworksOf(context.signals.shape.deps).map((framework) => framework.id));
+		const found = facts.scan.idioms.flatMap(({ id, files }) => {
+			const rule = idiomRule(id);
+			return rule === void 0 || !frameworks.has(rule.framework) || files.length === 0 ? [] : [{
+				rule,
+				files
+			}];
+		});
+		if (found.length === 0) return;
+		const total = found.reduce((sum, entry) => sum + entry.files.length, 0);
+		const ranked = found.toSorted((left, right) => right.files.length - left.files.length);
+		return {
+			headline: `${plural(found.length, `retired idiom`)} still in use, across ${plural(total, `file`)}`,
+			detail: ranked.map((entry) => `${plural(entry.files.length, `file`)} · ${entry.rule.label} → ${entry.rule.replacement}`),
+			digest: digestOf(...ranked.map((entry) => `${entry.rule.id}:${bucketOf(entry.files.length)}`).toSorted()),
+			severity: `info`,
+			why: `${repoLabel(context.repo)} still uses ${plural(found.length, `idiom`)} its framework has replaced: ${ranked.map((entry) => `${entry.rule.label} in ${plural(entry.files.length, `file`)} (replaced by ${entry.rule.replacement})`).join(`; `)}. A sample of the files: ${ranked.flatMap((entry) => entry.files.slice(0, 3)).slice(0, DETAIL_LIMIT).join(`, `)}.`
+		};
+	},
+	diagnosis: `A retired idiom keeps working until the major release that drops it, and then it is an emergency inside somebody else's upgrade.`,
+	goal: "Take ONE idiom, the one with the most files, and no more. Convert the files where the conversion is mechanical and the behaviour is provably identical. Stop at the first file that needs a design decision: a class component with genuine error-boundary semantics, an NgModule that something outside the repository imports: leave it, and say what it would take. Do not convert an idiom the repository has deliberately kept: if the newest code uses it too, that is a choice, and reporting it as one is the useful answer.",
+	done: `Done when a re-scan reports fewer files on that idiom, the type-check and tests of what it changed pass, and every file you skipped has a one-line reason.`
+};
+var componentOverlap = {
+	id: `component-overlap`,
+	title: `Settle on one component per job`,
+	icon: `copy`,
+	description: `Components built twice, the same name in two places, or the same logic under two names.`,
+	kind: `drifting`,
+	criterion: `Two component files reduce to the same name, or a duplicated block spans two components.`,
+	applies: needsFramework,
+	stance: `report`,
+	needs: [`ui`, `jscpd`],
+	cadenceMs: 90 * DAY_MS$1,
+	assess: (context) => {
+		const ui = factsOf(context, `ui`);
+		const jscpd = factsOf(context, `jscpd`);
+		if (ui === void 0 || jscpd === void 0) return;
+		const byStem = /* @__PURE__ */ new Map();
+		for (const path of ui.scan.components) {
+			const stem = componentStem(path);
+			if (stem !== void 0) byStem.set(stem, [...byStem.get(stem) ?? [], normalizePath(path)]);
+		}
+		const families = [...byStem].filter(([, paths]) => paths.length > 1).map(([stem, paths]) => ({
+			stem,
+			paths: paths.toSorted()
+		})).toSorted((left, right) => right.paths.length - left.paths.length);
+		const inventory = new Set(ui.scan.components.map(normalizePath));
+		const pairs = jscpd.duplication.top.filter((clone) => inventory.has(normalizePath(clone.first)) && inventory.has(normalizePath(clone.second)));
+		if (families.length === 0 && pairs.length === 0) return;
+		const parts = [...families.length === 0 ? [] : [`${plural(families.length, `name`)} used by more than one component`], ...pairs.length === 0 ? [] : [`${plural(pairs.length, `clone`)} spanning two of them`]];
+		return {
+			headline: parts.join(`, `),
+			detail: [...families.slice(0, DETAIL_LIMIT).map((family) => `${family.stem} · ${family.paths.join(`, `)}`), ...pairs.map((clone) => `${clone.lines} shared lines · ${normalizePath(clone.first)} ↔ ${normalizePath(clone.second)}`)],
+			digest: digestOf(...families.map((family) => `${family.stem}:${family.paths.join(`+`)}`).toSorted(), ...pairs.map((clone) => `${normalizePath(clone.first)}|${normalizePath(clone.second)}`).toSorted()),
+			severity: `info`,
+			why: `${repoLabel(context.repo)} has ${parts.join(` and `)}, out of ${plural(ui.scan.components.length, `component file`)} scanned. ${families.length === 0 ? `` : `The names: ${families.slice(0, DETAIL_LIMIT).map((family) => `${family.stem} (${family.paths.join(`, `)})`).join(`; `)}. `}${pairs.length === 0 ? `` : `The clones: ${pairs.map((clone) => `${normalizePath(clone.first)} ↔ ${normalizePath(clone.second)}, ${clone.lines} lines`).join(`; `)}.`}`
+		};
+	},
+	diagnosis: `A component built twice is maintained once, whichever copy the next person happens to open is the one that gets the fix.`,
+	goal: "Read every file in each group before saying anything about it; a shared name is a reason to look, not a finding on its own. For each group, say whether these genuinely do the same job, and if they do, name the one to keep and count the call sites that would have to move. Where the answer is that the same LOGIC is duplicated rather than the whole component: the same fetch and loading state, the same form validation, the same list virtualization written twice: say so, and name the hook or composable it should become and where it would live. Where two components share a name and nothing else, say that too and close it: a false family is worth one line, and the next reader needs to know it was considered.",
+	done: `Done when every group has either a component to keep with a call-site count, a shared unit to extract with a home, or a reason it is fine.`
+};
+var tailwindBypass = {
+	id: `tailwind-arbitrary-values`,
+	title: `Put hard-coded styles back on the scale`,
+	icon: `palette`,
+	description: `Colours and sizes written inline in the markup, around the theme that already defines them.`,
+	kind: `drifting`,
+	criterion: `A Tailwind class hard-codes a colour or a pixel size instead of using the theme's scale.`,
+	applies: (signals) => usesTailwind(signals.shape.deps) ? void 0 : `no Tailwind`,
+	stance: `act`,
+	needs: [`ui`],
+	cadenceMs: 30 * DAY_MS$1,
+	assess: (context) => {
+		const facts = factsOf(context, `ui`);
+		if (facts === void 0) return;
+		const { bypasses } = facts.scan;
+		if (bypasses.length === 0) return;
+		const total = bypasses.reduce((sum, entry) => sum + entry.count, 0);
+		const worst = bypasses.toSorted((left, right) => right.count - left.count).slice(0, DETAIL_LIMIT);
+		return {
+			headline: `${plural(total, `hard-coded value`)} across ${plural(bypasses.length, `file`)}`,
+			detail: worst.map((entry) => `${entry.path} · ${plural(entry.count, `value`)}`),
+			digest: digestOf(...worst.map((entry) => entry.path).toSorted(), `files:${bucketOf(bypasses.length)}`, `total:${bucketOf(total)}`),
+			severity: `info`,
+			why: `${repoLabel(context.repo)} has ${plural(total, `Tailwind class`, `Tailwind classes`)} hard-coding a colour or a pixel size across ${plural(bypasses.length, `file`)}; the heaviest are ${worst.slice(0, 5).map((entry) => `${entry.path} (${entry.count})`).join(`, `)}.`
+		};
+	},
+	diagnosis: `Every inline colour is a place the theme cannot reach, a palette change lands everywhere except the files that opted out of it.`,
+	goal: "Read the theme first: the Tailwind config, or the CSS that defines the tokens, so you know what the scale actually offers. Then replace the values that have a token: an exact palette match, a spacing step, a type size. Where a value is CLOSE to a token but not equal, do not round it silently; that is a visual change wearing a refactor's clothes. List those separately with both values and let the owner decide. Where a value has no token and should: a brand colour used in nine places, say that the theme is missing an entry rather than editing nine files.",
+	done: `Done when a re-scan reports fewer hard-coded values, nothing renders differently, and every value you left has a one-line reason.`
+};
+var survey = ({ id, title, icon, description, diagnosis, goal, done, cadenceDays, applies }) => ({
+	id,
+	title,
+	icon,
+	description,
+	kind: `surveying`,
+	criterion: `${cadenceDays} days have passed since this review was last run.`,
+	applies,
+	stance: `report`,
+	needs: [],
+	cadenceMs: cadenceDays * DAY_MS$1,
+	survey: true,
+	assess: (context) => ({
+		headline: `Not surveyed in ${cadenceDays} days`,
+		detail: [`Cadence · every ${cadenceDays} days`],
+		digest: digestOf(id, `period:${Math.floor(context.nowMs / (cadenceDays * DAY_MS$1))}`),
+		severity: `info`,
+		why: `This is a periodic review of ${repoLabel(context.repo)}, run every ${cadenceDays} days; nothing measured it, it is due because it has been that long.`
+	}),
+	diagnosis,
+	goal,
+	done
+});
+var PATTERNS_FLOOR = 25;
+var patterns = survey({
+	id: `standardize-patterns`,
+	title: `Standardize the cross-cutting patterns`,
+	icon: `sitemap`,
+	description: `Error handling, validation, logging, configuration, retries, pagination, the things every file does slightly differently.`,
+	diagnosis: `Cross-cutting concerns drift one file at a time, and the cost only shows up when someone has to work across several of them.`,
+	goal: "Pick the cross-cutting concerns this repository actually has: error handling, input validation, logging, configuration, retries, pagination, serialization, and for each, survey how it is done. Name the dominant pattern, the outliers, and which of the outliers are deliberate. Recommend ONE convention per concern with a file to point at as the reference implementation, and estimate the size of the conversion. Do not convert anything.",
+	done: `Done when each concern has a named convention, a reference file, and a count of the sites that diverge from it.`,
+	cadenceDays: 90,
+	applies: (signals) => signals.totals.files >= PATTERNS_FLOOR ? void 0 : `only ${signals.totals.files} code files`
+});
+var deprecated = survey({
+	id: `deprecated-apis`,
+	title: `Audit deprecated APIs`,
+	icon: `exclamation-triangle`,
+	description: `Language, runtime and framework APIs this code still uses that their own maintainers have moved on from.`,
+	diagnosis: `A deprecated API works right up until the upgrade that removes it, and then it is an emergency during someone else's migration.`,
+	goal: "Survey what this repository uses that its own dependencies have deprecated: read the framework and runtime versions in use, check their deprecation notices, and search for the call sites. Include the repository's OWN deprecations: anything its code marks as deprecated and still calls. Rank by when each one actually breaks, not by how many call sites it has, and name the replacement for each. Change nothing.",
+	done: `Done when every deprecation has call sites cited, a replacement named, and the release it is expected to break in.`,
+	cadenceDays: 90,
+	applies: (signals) => signals.shape.packageManifest ? void 0 : `no package.json`
+});
+var documentationDrift = survey({
+	id: `documentation-drift`,
+	title: `Re-read the documentation against the code`,
+	icon: `file`,
+	description: `Whether what the documents claim is still what the code does, the drift no tool can measure.`,
+	diagnosis: `Documentation is trusted in proportion to how recently it was true, and a document that is quietly wrong is worse than a missing one.`,
+	goal: "Read this repository's documents (the map in docs/architecture, the guides in docs/guide, the package READMEs) against the code they describe. Report every claim that is no longer true, citing the document line and the file that contradicts it. Prioritise the claims someone would ACT on, where a subsystem lives, what owns what, which file to change: over prose that has merely aged. Do not rewrite the documents; produce the list of what is wrong.",
+	done: `Done when every document has been read and every false claim is listed with both sides cited.`,
+	cadenceDays: 90,
+	applies: (signals) => signals.shape.docs.length > 0 ? void 0 : `no architecture documents`
+});
+var pipelines = survey({
+	id: `ci-hygiene`,
+	title: `Tighten the CI pipeline`,
+	icon: `bolt`,
+	description: `What the pipeline re-does every run: uncached installs, rebuilt layers, jobs that could run in parallel.`,
+	diagnosis: `A slow pipeline is paid on every push by everyone, and it degrades one uncached step at a time without anyone deciding to.`,
+	goal: "Read this repository's pipeline definitions and report what it pays for repeatedly: dependency installs with no cache key, build outputs recomputed between jobs, steps that are serial for no reason, and matrix legs that duplicate each other's work. For each, name the file and step, say roughly what it costs per run, and give the change that would fix it. Where a step is slow because it genuinely has to be, say so: a pipeline that is honestly expensive is not a finding.",
+	done: `Done when every finding names a file, a step, and a concrete change, and anything deliberately slow is called out as such.`,
+	cadenceDays: 90,
+	applies: (signals) => signals.shape.ci.length > 0 ? void 0 : `no CI pipeline`
+});
+var images = survey({
+	id: `docker-image`,
+	title: `Slim the container image`,
+	icon: `box`,
+	description: `Layer order, build context and final size, what ships in the image that did not need to.`,
+	diagnosis: `Image size is paid on every pull and every cold start, and layer order decides how much of a build is cache hits.`,
+	goal: "Read this repository's Dockerfiles and report what makes the image larger or the build slower than it needs to be: layers ordered so that a source edit invalidates the dependency install, build-time toolchains left in the final stage, a build context that ships the whole repository, and package caches never cleaned. For each, cite the file and line, and name the change. Do not rewrite the Dockerfiles: an image that fails to build is a much worse problem than one that is larger than ideal.",
+	done: `Done when every finding cites a Dockerfile line and names the change, with the ones that would need a base-image swap called out separately.`,
+	cadenceDays: 90,
+	applies: (signals) => signals.shape.dockerfiles.length > 0 ? void 0 : `no Dockerfile`
+});
+var CHORE_KINDS = [
+	{
+		kind: `carrying`,
+		label: `Carrying`,
+		caption: `a risk this repository is running today, someone else decides when it becomes urgent`
+	},
+	{
+		kind: `accruing`,
+		label: `Accruing`,
+		caption: `cheap now, expensive later, and always getting later`
+	},
+	{
+		kind: `drifting`,
+		label: `Drifting`,
+		caption: `the shape of the thing is diverging from the idea of it`
+	},
+	{
+		kind: `surveying`,
+		label: `Surveying`,
+		caption: `periodic reads with nothing measuring them, due because it has been that long`
+	}
+];
+var BOOK = [
+	security,
+	runtime,
+	dependencies,
+	deadCode,
+	testStrength,
+	bundleWeight,
+	frameworkIdiom,
+	documentation,
+	duplication,
+	libraries,
+	componentOverlap,
+	tailwindBypass,
+	patterns,
+	deprecated,
+	documentationDrift,
+	pipelines,
+	images
+];
+var KIND_ORDER = CHORE_KINDS.map(({ kind }) => kind);
+var CHORES = BOOK.toSorted((left, right) => KIND_ORDER.indexOf(left.kind) - KIND_ORDER.indexOf(right.kind));
+var choreById = (id) => CHORES.find((chore) => chore.id === id);
+var chorePrompt = (chore, finding, repo) => composeAsk({
+	subject: `${chore.title} in ${repoLabel(repo)}.`,
+	why: `${finding.why} You were woken because: ${chore.criterion} ${TRIAGE_NOTE}`,
+	diagnosis: chore.diagnosis,
+	goal: chore.goal,
+	invariants: chore.stance === `act` ? CHORE_INVARIANTS : REPORT_INVARIANTS,
+	done: chore.done
+});
+//#endregion
 //#region src/chores/workspace-scope.ts
 var WORKSPACE_ROOT_EXCLUDE_ENV = `INTENTIC_WORKSPACE_ROOT_EXCLUDE`;
 var WORKSPACE_ROOT_RG_EXCLUDE_ARG = `\${${WORKSPACE_ROOT_EXCLUDE_ENV}:+--glob=!/\${${WORKSPACE_ROOT_EXCLUDE_ENV}}/**}`;
 var WORKSPACE_ROOT_JSCPD_EXCLUDE_ARG = `\${${WORKSPACE_ROOT_EXCLUDE_ENV}:+--ignore=\${${WORKSPACE_ROOT_EXCLUDE_ENV}}/**}`;
 //#endregion
 //#region src/chores/probes.ts
-var DAY_MS$1 = 864e5;
+var DAY_MS = 864e5;
 var asObject = (text) => {
 	const start = text.indexOf(`{`);
 	if (start === -1) return;
@@ -5935,7 +7070,7 @@ var parseBundle = (stdout) => {
 		}
 	};
 };
-var JSCPD_DIR$1 = `/tmp/intentic-chore-jscpd`;
+var JSCPD_DIR = `/tmp/intentic-chore-jscpd`;
 var MUTATION_REPORT = `reports/mutation/mutation.json`;
 var MUTATION_TIMEOUT_MS = 54e5;
 var STRYKER_DEADLINE_SECONDS = 4500;
@@ -5973,7 +7108,7 @@ var PROBES = [
 		title: `Dependency versions`,
 		measures: `how far behind the registry each dependency is`,
 		tier: 1,
-		ttlMs: DAY_MS$1,
+		ttlMs: DAY_MS,
 		timeoutMs: 3e5,
 		available: `test -f package.json`,
 		unavailable: `no package.json`,
@@ -5985,7 +7120,7 @@ var PROBES = [
 		title: `Security advisories`,
 		measures: `published advisories against this dependency tree`,
 		tier: 1,
-		ttlMs: DAY_MS$1,
+		ttlMs: DAY_MS,
 		timeoutMs: 3e5,
 		available: `test -f pnpm-lock.yaml || test -f package-lock.json`,
 		unavailable: `no lockfile`,
@@ -5997,7 +7132,7 @@ var PROBES = [
 		title: `Unreachable code`,
 		measures: `files, exports and dependencies nothing references`,
 		tier: 2,
-		ttlMs: 7 * DAY_MS$1,
+		ttlMs: 7 * DAY_MS,
 		timeoutMs: 9e5,
 		available: `pnpm exec knip --version >/dev/null 2>&1`,
 		unavailable: `knip is not a devDependency`,
@@ -6009,11 +7144,11 @@ var PROBES = [
 		title: `Copy-paste`,
 		measures: `how much of the tree is duplicated elsewhere in it`,
 		tier: 2,
-		ttlMs: 7 * DAY_MS$1,
+		ttlMs: 7 * DAY_MS,
 		timeoutMs: 12e5,
 		available: `test -f package.json`,
 		unavailable: `no package.json`,
-		command: `pnpm dlx jscpd ${WORKSPACE_ROOT_JSCPD_EXCLUDE_ARG} --reporters json --output ${JSCPD_DIR$1} --min-lines 12 --threshold 100 . >/dev/null 2>&1; cat ${JSCPD_DIR$1}/jscpd-report.json 2>/dev/null`,
+		command: `pnpm dlx jscpd ${WORKSPACE_ROOT_JSCPD_EXCLUDE_ARG} --reporters json --output ${JSCPD_DIR} --min-lines 12 --threshold 100 . >/dev/null 2>&1; cat ${JSCPD_DIR}/jscpd-report.json 2>/dev/null`,
 		parse: parseJscpd
 	},
 	{
@@ -6021,7 +7156,7 @@ var PROBES = [
 		title: `Test strength`,
 		measures: `how much of the code could break with every test still passing`,
 		tier: 2,
-		ttlMs: 30 * DAY_MS$1,
+		ttlMs: 30 * DAY_MS,
 		timeoutMs: MUTATION_TIMEOUT_MS,
 		available: `{ test -f stryker.conf.mjs || test -f stryker.conf.json; } && pnpm exec stryker --version >/dev/null 2>&1`,
 		unavailable: `no stryker config in this repo`,
@@ -6033,7 +7168,7 @@ var PROBES = [
 		title: `Front-end source`,
 		measures: `components, hard-coded styles and idioms the framework has replaced`,
 		tier: 1,
-		ttlMs: DAY_MS$1,
+		ttlMs: DAY_MS,
 		timeoutMs: 3e5,
 		available: `rg -l --no-messages -g '**/package.json' -g '!**/node_modules/**' ${WORKSPACE_ROOT_RG_EXCLUDE_ARG} -e '[\\x22](${[...UI_FRAMEWORKS.flatMap((framework) => framework.packages), ...TAILWIND_PACKAGES].join(`|`)})[\\x22]\\s*:' . >/dev/null`,
 		unavailable: `no package here declares a UI framework or Tailwind`,
@@ -6045,7 +7180,7 @@ var PROBES = [
 		title: `Build output`,
 		measures: `what the last build put on disk for a browser to download`,
 		tier: 1,
-		ttlMs: DAY_MS$1,
+		ttlMs: DAY_MS,
 		timeoutMs: 3e5,
 		available: `find ${BUILD_DIRS.join(` `)} -maxdepth 4 -type f \\( -name '*.js' -o -name '*.mjs' -o -name '*.css' \\) 2>/dev/null | head -n 1 | grep -q .`,
 		unavailable: `no build output on disk, this reads the last build, it never runs one`,
@@ -6053,6 +7188,651 @@ var PROBES = [
 		parse: parseBundle
 	}
 ];
+var probeSpec = (id) => {
+	const spec = PROBES.find((probe) => probe.id === id);
+	if (spec === void 0) throw new Error(`chores: no probe named "${id}"`);
+	return spec;
+};
+//#endregion
+//#region src/chores/verdict.ts
+var measurementAge = (needs, probes) => {
+	const taken = needs.flatMap((id) => {
+		const probe = probes.get(id);
+		return probe?.state === `ok` ? [probe.ranAt] : [];
+	});
+	return taken.length === 0 ? void 0 : Math.min(...taken);
+};
+var clearHeadline = (chore, lastRun, nowMs) => chore.survey === true && lastRun !== void 0 ? `Surveyed ${Math.round((nowMs - lastRun.ranAt) / 864e5)} days ago` : `Nothing to do`;
+var unmeasuredDetail = (needs, probes) => needs.flatMap((id) => {
+	const probe = probes.get(id);
+	const spec = probeSpec(id);
+	if (probe === void 0) return [`${spec.title} · not measured yet`];
+	if (probe.state === `ok`) return [];
+	if (probe.state === `unavailable`) return [`${spec.title} · ${probe.reason ?? `not available in this repository`}`];
+	return [`${spec.title} · failed${probe.reason === void 0 ? `` : `, ${probe.reason}`}`];
+});
+var assessChore = (chore, context, ledger) => {
+	const base = {
+		chore,
+		repo: context.repo,
+		lastRun: ledger,
+		settled: false,
+		prompt: void 0
+	};
+	const inapplicable = chore.applies?.(context.signals);
+	if (inapplicable !== void 0) return {
+		...base,
+		state: `not-applicable`,
+		severity: `info`,
+		headline: inapplicable,
+		detail: [],
+		digest: ``,
+		measuredAt: void 0
+	};
+	const unmeasured = unmeasuredDetail(chore.needs, context.probes);
+	if (unmeasured.length > 0) return {
+		...base,
+		state: `unavailable`,
+		severity: `info`,
+		headline: `Not measured`,
+		detail: unmeasured,
+		digest: ``,
+		measuredAt: void 0
+	};
+	const measuredAt = measurementAge(chore.needs, context.probes);
+	const finding = chore.assess(context);
+	if (finding === void 0) return {
+		...base,
+		state: `clear`,
+		severity: `info`,
+		headline: clearHeadline(chore, ledger, context.nowMs),
+		detail: [],
+		digest: ``,
+		measuredAt
+	};
+	const lapsed = ledger !== void 0 && chore.cadenceMs > 0 && context.nowMs - ledger.ranAt >= chore.cadenceMs;
+	const sameEvidence = ledger?.digest === finding.digest && !lapsed;
+	if (chore.survey === true && ledger !== void 0 && context.nowMs - ledger.ranAt < chore.cadenceMs) return {
+		...base,
+		state: `clear`,
+		severity: `info`,
+		headline: clearHeadline(chore, ledger, context.nowMs),
+		detail: finding.detail,
+		digest: finding.digest,
+		measuredAt
+	};
+	const prompt = chorePrompt(chore, finding, context.repo);
+	if (ledger?.snoozedUntil !== void 0 && ledger.snoozedUntil > context.nowMs) return {
+		...base,
+		state: `snoozed`,
+		severity: `info`,
+		headline: finding.headline,
+		detail: finding.detail,
+		digest: finding.digest,
+		measuredAt,
+		prompt
+	};
+	if (sameEvidence && ledger?.outcome === `clean`) return {
+		...base,
+		state: `clear`,
+		severity: `info`,
+		headline: `Checked, the findings did not hold up`,
+		detail: finding.detail,
+		digest: finding.digest,
+		measuredAt
+	};
+	if (ledger !== void 0 && measuredAt !== void 0 && ledger.ranAt > measuredAt) return {
+		...base,
+		state: `stale`,
+		severity: `info`,
+		headline: finding.headline,
+		detail: finding.detail,
+		digest: finding.digest,
+		measuredAt
+	};
+	return {
+		...base,
+		state: `due`,
+		severity: finding.severity,
+		headline: finding.headline,
+		detail: finding.detail,
+		digest: finding.digest,
+		measuredAt,
+		prompt,
+		settled: sameEvidence
+	};
+};
+var ledgerKey = (repo, chore) => `${repo}|${chore}`;
+var assessReport = (report, nowMs) => {
+	const ledger = new Map(report.ledger.map((entry) => [ledgerKey(entry.repo, entry.chore), entry]));
+	return report.repos.flatMap(({ repo, probes, signals }) => {
+		const context = {
+			repo,
+			probes: new Map(probes.map((probe) => [probe.id, probe])),
+			signals,
+			node: report.node,
+			nowMs
+		};
+		return CHORES.map((chore) => assessChore(chore, context, ledger.get(ledgerKey(repo, chore.id))));
+	});
+};
+var ProbeIdSchema = _enum([
+	"outdated",
+	"audit",
+	"knip",
+	"jscpd",
+	"ui",
+	"bundle",
+	"mutation"
+]);
+var StandaloneSchema = string().optional().describe("The folder that declares it, when that folder is a package the pnpm workspace leaves out and installs on its own (the iOS shell, built with npm on a Mac). The fix goes in that folder's package.json, not the workspace catalog.");
+var OutdatedPackageSchema = object({
+	name: string().describe("The dependency."),
+	current: string().describe("What you are on."),
+	latest: string().describe("What is published."),
+	kind: _enum([
+		"major",
+		"minor",
+		"patch"
+	]).describe("How far apart those are. This is not one number because forty patch releases behind is a morning's work and one major version is a project."),
+	section: string().describe("Which part of the manifest declares it. A major version behind on a build-time tool is a different risk from one that ships."),
+	standalone: StandaloneSchema
+});
+var AdvisorySchema = object({
+	name: string().describe("The dependency it concerns."),
+	severity: _enum([
+		"critical",
+		"high",
+		"moderate",
+		"low",
+		"info"
+	]).describe("How bad it is said to be."),
+	title: string().describe("What it is, in one line. No scoring vector and no reference list: those are for reading on the advisory's own page, and carrying them would put a kilobyte of prose per finding on every poll."),
+	patched: string().optional().describe("Which versions fix it. Absent means no fix has been published, which is exactly when nothing should offer to upgrade and something should say so instead."),
+	dev: boolean().describe("Whether it only reaches build-time tooling, which is a different problem from one that reaches what you ship."),
+	standalone: StandaloneSchema
+});
+var DeadCodeSchema = object({
+	files: number().int().nonnegative().describe("Files nothing reaches."),
+	exports: number().int().nonnegative().describe("Exported things nothing uses."),
+	types: number().int().nonnegative().describe("Types nothing uses."),
+	dependencies: number().int().nonnegative().describe("Declared dependencies nothing imports."),
+	devDependencies: number().int().nonnegative().describe("The same, for build-time ones."),
+	sample: array(string()).describe("A handful of the files, so a reader need not take the count on faith. Counts and a sample rather than the whole list, because an agent re-measures against the live tree anyway.")
+});
+var DuplicationSchema = object({
+	percentage: number().describe("How much of the scanned code is duplicated. A share rather than a count, because a count grows with the repository and would mean something different every quarter."),
+	clones: number().int().nonnegative().describe("How many duplicated stretches were found."),
+	top: array(object({
+		lines: number().int().nonnegative().describe("How long the duplicated stretch is."),
+		first: string().describe("One of the two places."),
+		second: string().describe("The other.")
+	})).describe("The largest of them.")
+});
+var UiScanSchema = object({
+	components: array(string()).describe("The interface's own source files, with tests, stories and generated output left out."),
+	bypasses: array(object({
+		path: string().describe("The file."),
+		count: number().int().positive().describe("How many times, in that file.")
+	})).describe("Where the design system was routed around and a value hard-coded instead. Counted per file, because a reader deciding what to open is served by a file and a number, not by eleven snippets."),
+	idioms: array(object({
+		id: string().describe("Which outdated idiom. Looked up rather than listed here, so a sandbox one version behind can still report one this list has never heard of."),
+		files: array(string()).describe("The files still on it.")
+	})).describe("Files still written the way their framework has since replaced.")
+});
+var BundleSchema = object({
+	dir: string().describe("Which folder was measured. Read from build output already on disk rather than by building, so this is sometimes a commit behind and never leaves anything in your working tree."),
+	totalBytes: number().int().nonnegative().describe("The whole thing, raw."),
+	totalGzip: number().int().nonnegative().describe("The whole thing, compressed. The ratio between the two is the difference between big and big-and-incompressible, which are different problems."),
+	assets: array(object({
+		path: string().describe("The file."),
+		bytes: number().int().nonnegative().describe("Its raw size."),
+		gzip: number().int().nonnegative().describe("Its compressed size.")
+	})).describe("What is in it, piece by piece.")
+});
+var MutationScoreSchema = object({
+	score: number().describe("The share of injected faults the suite caught. Not a coverage figure: coverage says a line ran, this says an assertion depended on it."),
+	killed: number().int().nonnegative().describe("Faults the suite caught."),
+	survived: number().int().nonnegative().describe("Faults it did not: code that can be broken with every test still passing."),
+	inconclusive: number().int().nonnegative().describe("Faults it never got a verdict on, because they would not compile or were configured out. Left out of the score entirely, since neither answer is known."),
+	survivors: array(object({
+		file: string().describe("Where it is."),
+		line: number().int().nonnegative().describe("Which line."),
+		mutator: string().describe("What was changed, in the mutation tool's own vocabulary."),
+		replacement: string().describe("What it became, so a reader can judge whether it matters without opening the file.")
+	})).describe("The surviving faults themselves. A percentage is a mood; a named line with the change that went unnoticed is a morning's work.")
+});
+var ProbeStateSchema = _enum([
+	"ok",
+	"unavailable",
+	"failed"
+]);
+var ProbeFactsSchema = discriminatedUnion("id", [
+	object({
+		id: literal("outdated"),
+		packages: array(OutdatedPackageSchema)
+	}),
+	object({
+		id: literal("audit"),
+		advisories: array(AdvisorySchema)
+	}),
+	object({
+		id: literal("knip"),
+		deadCode: DeadCodeSchema
+	}),
+	object({
+		id: literal("jscpd"),
+		duplication: DuplicationSchema
+	}),
+	object({
+		id: literal("ui"),
+		scan: UiScanSchema
+	}),
+	object({
+		id: literal("bundle"),
+		bundle: BundleSchema
+	}),
+	object({
+		id: literal("mutation"),
+		mutation: MutationScoreSchema
+	})
+]);
+var ProbeResultSchema = object({
+	id: ProbeIdSchema.describe("Which measurement this is."),
+	state: ProbeStateSchema.describe("Whether the tool ran and reported, is not part of this repository at all, or broke. The middle one is not evidence of health: the check simply cannot be made here."),
+	ranAt: number().describe("When it last finished, in milliseconds, which is what its age is measured from."),
+	tookMs: number().int().nonnegative().describe("How long it took. Worth knowing before asking for it again: some of these run for minutes."),
+	facts: ProbeFactsSchema.optional().describe("What it found, including finding nothing, which is a real answer and the one that keeps a chore quiet."),
+	reason: string().optional().describe("Why it broke, quoted from the tool rather than summarised, or, when it never ran, what is missing. Never a sentence built from the check's own name, which would have an unmeasured check claiming there is nothing to measure.")
+});
+var ChorePackageSchema = object({
+	dir: string().describe("Where the package lives."),
+	name: string().describe("What it declares itself as."),
+	engines: record(string(), string()).optional().describe("Which runtime versions it says it needs, verbatim."),
+	dependencies: array(string()).describe("What it depends on."),
+	devDependencies: array(string()).describe("What it needs only to build."),
+	documented: boolean().describe("Whether it has a README, which in this workspace is what a package's own documentation is.")
+});
+var ChoreShapeSchema = object({
+	docs: array(string()).describe("The repository's own architecture documents, when it has any. Their existence is the question: a repository with none has never been through the documentation flow at all."),
+	dockerfiles: array(string()).describe("Container definitions in it."),
+	ci: array(string()).describe("Pipeline definitions in it."),
+	lockfile: boolean().describe("Whether dependencies are pinned to exact versions, which is what makes a security audit mean anything."),
+	packageManifest: boolean().describe("Whether it is a JavaScript project at all. A Rust or Go repository has no majors to be behind on, and offering it those checks would be this surface guessing at what it is looking at."),
+	deps: array(string()).describe("Every dependency name declared anywhere in the repository. Names rather than a verdict about which framework this is, because that judgement belongs to whatever reads this, not to a sandbox baked months ago.")
+});
+var RetiredHotspotSchema = object({
+	path: string(),
+	commits: number(),
+	adds: number(),
+	dels: number(),
+	complexity: number(),
+	score: number(),
+	latestMs: number()
+});
+var ChoreSignalsSchema = object({
+	packages: array(ChorePackageSchema).describe("Each package in the repository, as its own manifest declares it."),
+	shape: ChoreShapeSchema.describe("What the repository is made of, which decides whether a given chore is even a sensible question to ask of it."),
+	hotspots: array(RetiredHotspotSchema).describe("Retired: always empty."),
+	keyModules: array(object({
+		path: string(),
+		exports: number()
+	})).describe("Retired: always empty."),
+	totals: object({
+		files: number().describe("Code files in the repository: source, not data, configuration or prose."),
+		symbols: number().describe("Retired: always zero."),
+		complexity: number().describe("Retired: always zero."),
+		hotspots: number().describe("Retired: always zero.")
+	}).describe("The repository in numbers."),
+	indexed: boolean().describe("Retired: always false, so a build that still ranks hotspots never acts on these.")
+});
+var ChoreOutcomeSchema = _enum([
+	"acted",
+	"reported",
+	"clean"
+]);
+var ChoreLedgerEntrySchema = object({
+	repo: string().describe("Which repository."),
+	chore: string().describe("Which chore."),
+	ranAt: number().describe("When it ran, in milliseconds."),
+	runId: string().describe("The conversation that ran it, so its whole record can be opened."),
+	outcome: ChoreOutcomeSchema.describe("What it concluded: it did something, it wrote something down, or it looked and found the finding to be false. That last one matters most, or the same turn starts again for ever."),
+	digest: string().describe("A fingerprint of the evidence standing at the time. A chore whose evidence has since changed is due again on its own merits; one whose evidence has not stays quiet."),
+	snoozedUntil: number().optional().describe("Not until then, in milliseconds. The chore stays visible and stays out of the badge. Different from switching it off, which is a setting.")
+});
+var RunningProbeSchema = object({
+	repo: string().describe("Which repository."),
+	id: ProbeIdSchema.describe("Which measurement."),
+	askedAt: number().describe("When it was asked for, in milliseconds, so one still waiting can say how long it has waited."),
+	startedAt: number().optional().describe("When it actually began. Absent while it is queued behind another, which is a real and common state: there is one lane for the whole sandbox.")
+});
+object({
+	repos: array(object({
+		repo: string().describe("Which repository."),
+		probes: array(ProbeResultSchema).describe("The expensive measurements, served from a cache with an age on each rather than run on demand."),
+		signals: ChoreSignalsSchema.describe("The cheap facts, worked out fresh every time.")
+	})).describe("Every repository's standing evidence. One answer for all of them, because a badge polls this on a timer and one request per repository is the kind of poll that shows up in a battery graph."),
+	ledger: array(ChoreLedgerEntrySchema).describe("What has already been done about all of it."),
+	running: array(RunningProbeSchema).describe("What is being measured right now and what is waiting behind it. Part of this read rather than a route of its own, because a screen that had to ask twice would show the two halves disagreeing."),
+	node: string().describe("The runtime version this sandbox is actually running, read off the process rather than off a manifest, because what is installed is the fact that matters and a declared range is a wish.")
+});
+var ChoreProbeRequestSchema = object({
+	repo: string().min(1).describe("Which repository."),
+	id: ProbeIdSchema.describe("Which measurement to retake, ahead of its usual schedule.")
+});
+/** @alias */
+var ChoreLedgerWriteSchema = ChoreLedgerEntrySchema;
+//#endregion
+//#region node_modules/.pnpm/@intentic+constants@1.469.0/node_modules/@intentic/constants/dist/hosted-tiers.js
+var HOSTED_TIERS = [
+	{
+		id: "free",
+		name: "Free",
+		cpuKind: "shared",
+		cpus: 4,
+		memoryMb: 4096,
+		volumeGb: 10,
+		monthlyHours: 40,
+		priceUsd: 0,
+		flyHourUsd: .0329
+	},
+	{
+		id: "standard",
+		name: "Standard",
+		cpuKind: "shared",
+		cpus: 8,
+		memoryMb: 8192,
+		volumeGb: 25,
+		monthlyHours: 220,
+		priceUsd: 20,
+		flyHourUsd: .0657
+	},
+	{
+		id: "max",
+		name: "Max",
+		cpuKind: "shared",
+		cpus: 8,
+		memoryMb: 16384,
+		volumeGb: 50,
+		monthlyHours: 320,
+		priceUsd: 50,
+		flyHourUsd: .1234
+	}
+];
+HOSTED_TIERS[0];
+HOSTED_TIERS.filter((tier) => tier.priceUsd > 0);
+//#endregion
+//#region node_modules/.pnpm/@intentic+constants@1.469.0/node_modules/@intentic/constants/dist/one-liner.js
+var SETUP_CODE_PATTERN = /^[A-Za-z0-9]{6,64}$/;
+var SYNC_LEAF_PATTERN = /^[a-z0-9][a-z0-9-]{0,80}$/;
+var FIX_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+var SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
+var IMAGE_HASH_PATTERN = /^[a-f0-9]{8,64}$/;
+var SHORT_CODE_PATTERN = /^[0-9A-Za-z]{4}-?[0-9A-Za-z]{4}$/;
+var HOSTNAME_PATTERN = /^(?=.{4,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+var DEFAULT_SYNC_ROOT = "~/intentic";
+var isOneLinerHost = (host) => HOSTNAME_PATTERN.test(host) && !/^\d+$/.test(host.slice(host.lastIndexOf(".") + 1));
+var arg = (name, pattern, normalize) => ({
+	name,
+	test: (value) => pattern.test(value),
+	...normalize === void 0 ? {} : { normalize }
+});
+var slug = arg(`sandbox name`, SLUG_PATTERN);
+var host = {
+	name: `sandbox address`,
+	test: isOneLinerHost,
+	normalize: (value) => value.toLowerCase()
+};
+var shortCode = arg(`code`, SHORT_CODE_PATTERN);
+var RECREATE = {
+	sh: `recreate.sh`,
+	ps1: `recreate.ps1`
+};
+var coded = (sh, ps1) => ({
+	files: {
+		sh,
+		ps1
+	},
+	required: [host, shortCode],
+	optional: [],
+	sh: ([address = ``, code = ``]) => ({ args: [address, code] }),
+	ps1: ([address = ``, code = ``]) => [{
+		name: `Sandbox`,
+		value: address
+	}, {
+		name: `Code`,
+		value: code
+	}]
+});
+var VERBS = {
+	setup: {
+		files: {
+			sh: `connect.sh`,
+			ps1: `connect.ps1`
+		},
+		required: [arg(`setup code`, SETUP_CODE_PATTERN)],
+		optional: [arg(`sync folder`, SYNC_LEAF_PATTERN)],
+		sh: ([code = ``, leaf]) => ({
+			args: [code],
+			env: leaf === void 0 ? [] : [[`SYNC_DIR`, `${DEFAULT_SYNC_ROOT}/${leaf}`]]
+		}),
+		ps1: ([code = ``, leaf]) => [{
+			name: `SetupCode`,
+			value: code
+		}, ...leaf === void 0 ? [] : [{
+			name: `SyncDir`,
+			value: `${DEFAULT_SYNC_ROOT}/${leaf}`
+		}]]
+	},
+	fix: {
+		files: {
+			sh: `fix.sh`,
+			ps1: `fix.ps1`
+		},
+		required: [arg(`fix code`, FIX_CODE_PATTERN)],
+		optional: [],
+		sh: ([code = ``]) => ({ args: [code] }),
+		ps1: ([code = ``]) => [{
+			name: `Code`,
+			value: code
+		}]
+	},
+	update: {
+		files: RECREATE,
+		required: [slug],
+		optional: [],
+		sh: ([name = ``]) => ({ args: [name] }),
+		ps1: ([name = ``]) => [{
+			name: `Slug`,
+			value: name
+		}]
+	},
+	rollback: {
+		files: RECREATE,
+		required: [slug],
+		optional: [],
+		sh: ([name = ``]) => ({ args: [name, `--rollback`] }),
+		ps1: ([name = ``]) => [{
+			name: `Slug`,
+			value: name
+		}, { name: `Rollback` }]
+	},
+	restart: {
+		files: RECREATE,
+		required: [slug],
+		optional: [],
+		sh: ([name = ``]) => ({ args: [name, `--restart`] }),
+		ps1: ([name = ``]) => [{
+			name: `Slug`,
+			value: name
+		}, { name: `Restart` }]
+	},
+	rebuild: {
+		files: RECREATE,
+		required: [slug, arg(`image hash`, IMAGE_HASH_PATTERN)],
+		optional: [],
+		sh: ([name = ``, hash = ``]) => ({ args: [name, hash] }),
+		ps1: ([name = ``, hash = ``]) => [{
+			name: `Slug`,
+			value: name
+		}, {
+			name: `Hash`,
+			value: hash
+		}]
+	},
+	remove: {
+		files: {
+			sh: `cleanup.sh`,
+			ps1: `cleanup.ps1`
+		},
+		required: [],
+		optional: [slug],
+		sh: ([name]) => ({ args: name === void 0 ? [] : [name, `--yes`] }),
+		ps1: ([name]) => name === void 0 ? [] : [{
+			name: `Slug`,
+			value: name
+		}, { name: `Yes` }]
+	},
+	uninstall: {
+		files: {
+			sh: `uninstall.sh`,
+			ps1: `uninstall.ps1`
+		},
+		required: [],
+		optional: [],
+		typed: true,
+		sh: () => ({ args: [] }),
+		ps1: () => []
+	},
+	device: coded(`device.sh`, `device.ps1`),
+	sync: coded(`sync.sh`, `sync.ps1`)
+};
+Object.keys(VERBS);
+//#endregion
+//#region node_modules/.pnpm/@intentic+constants@1.469.0/node_modules/@intentic/constants/dist/index.js
+var STATE_DIR = ".intentic";
+`${STATE_DIR}`;
+//#endregion
+//#region node_modules/.pnpm/@intentic+sandbox-contract@1.469.0/node_modules/@intentic/sandbox-contract/dist/policy/batch-runs.js
+var CONVERSATION_ID_MAX = 64;
+var TIME_DIGITS = 8;
+var sequence = 0;
+var batchRunIdAt = (epochMs) => `r${epochMs.toString(36).padStart(TIME_DIGITS, `0`)}${(sequence++).toString(36)}`;
+var batchConversationId = (kind, runId, item) => `${kind.prefix}-${runId}${item === void 0 ? `` : `-${item}`}`.slice(0, CONVERSATION_ID_MAX).replace(/[-_]+$/u, ``);
+var batchRunPrefix = (kind) => `${kind.prefix}-`;
+var batchRunsDir = (kind) => `${STATE_DIR}/${kind.runsDir}`;
+var batchRunDir = (kind, runId) => `${batchRunsDir(kind)}/${runId}`;
+var batchRunManifestPath = (kind, runId) => `${batchRunDir(kind, runId)}/run.json`;
+var batchItemDir = (kind, runId, item) => item === void 0 ? batchRunDir(kind, runId) : `${batchRunDir(kind, runId)}/${item}`;
+var batchResultPath = (kind, runId, item) => `${batchItemDir(kind, runId, item)}/result.json`;
+var parseBatchFile = (text, shape) => {
+	try {
+		const parsed = JSON.parse(text);
+		return typeof parsed !== `object` || parsed === null ? void 0 : shape(parsed);
+	} catch {
+		return;
+	}
+};
+var batchReportingClause = (params) => [
+	`When you are finished, write your conclusion to ${params.path} as JSON:`,
+	params.fields,
+	...params.outcomes === void 0 ? [] : [params.outcomes],
+	`Write that file even if you conclude there was nothing to do.`
+].join(`\n\n`);
+//#endregion
+//#region src/runs.ts
+var KIND = {
+	runsDir: `records/chores/runs`,
+	prefix: `mt`,
+	scanRuns: 30
+};
+var RUNS_DIR = batchRunsDir(KIND);
+var SCAN_RUNS = KIND.scanRuns;
+batchRunPrefix(KIND);
+var runIdAt = (epochMs) => batchRunIdAt(epochMs);
+var conversationIdOf = (runId) => batchConversationId(KIND, runId);
+var runManifestPath = (runId) => batchRunManifestPath(KIND, runId);
+var resultPath = (runId) => batchResultPath(KIND, runId);
+var briefPath = (chore) => `.intentic/records/chores/scheduled/${chore}.md`;
+var OUTCOMES = /* @__PURE__ */ new Set([
+	`acted`,
+	`reported`,
+	`clean`
+]);
+var parseManifest = (text) => parseBatchFile(text, (value) => {
+	const manifest = value;
+	const { runId, repo, chore, automation } = manifest;
+	if (typeof runId !== `string` || typeof repo !== `string` || typeof chore !== `string`) return;
+	return {
+		createdAt: 0,
+		digest: ``,
+		headline: ``,
+		...automation === void 0 ? { conversationId: conversationIdOf(runId) } : {},
+		...manifest,
+		runId,
+		repo,
+		chore
+	};
+});
+var parseResult = (text) => parseBatchFile(text, ({ outcome, summary }) => typeof outcome !== `string` || !OUTCOMES.has(outcome) ? void 0 : {
+	outcome,
+	summary: typeof summary === `string` ? summary : ``
+});
+var reportingClause = (runId) => batchReportingClause({
+	path: resultPath(runId),
+	fields: `{"outcome": "acted" | "reported" | "clean", "summary": "<one or two sentences>"}`,
+	outcomes: "Use \"acted\" if you changed something, \"reported\" if you are handing back findings without changing anything, and \"clean\" if you checked and the findings did not hold up: a tool was wrong, or the situation is deliberate. \"clean\" is a good outcome and the most useful one you can give when it is true: it is what stops this chore being raised again over the same evidence."
+});
+var promotable = (runs, ledger) => {
+	const newest = /* @__PURE__ */ new Map();
+	for (const run of runs) {
+		const key = `${run.manifest.repo}|${run.manifest.chore}`;
+		if (run.result !== void 0 && !run.running && !newest.has(key)) newest.set(key, run);
+	}
+	return [...newest].flatMap(([key, run]) => ledger.has(key) && run.manifest.createdAt > (ledger.get(key) ?? -Infinity) ? [run] : []);
+};
+//#endregion
+//#region src/server/due-check.ts
+var CHORE_DUE = `chore-due`;
+var REPOS_PER_WAKE = 8;
+var outstanding = (chore, report, now) => assessReport(report, now).filter((verdict) => verdict.chore.id === chore && verdict.state === `due` && !verdict.settled).toSorted((left, right) => Number(right.severity === `warning`) - Number(left.severity === `warning`));
+var dueCheck = ({ root, report }) => async ({ params, automationId }) => {
+	const chore = choreById(String(params[`chore`]));
+	if (chore === void 0) return {
+		pass: false,
+		detail: `the board has no chore "${String(params[`chore`])}"; it has ${CHORES.map(({ id }) => id).join(`, `)}`
+	};
+	const now = Date.now();
+	const due = outstanding(chore.id, await report(), now);
+	if (due.length === 0) return {
+		pass: false,
+		detail: `"${chore.title}" is not due in any repository`
+	};
+	if (automationId === void 0) return {
+		pass: true,
+		output: due.map((verdict) => `${repoLabel(verdict.repo)}: ${verdict.headline}`).join(`\n`)
+	};
+	const taken = due.slice(0, REPOS_PER_WAKE);
+	const briefs = [];
+	for (const { repo, digest, headline, prompt } of taken) {
+		const manifest = {
+			runId: runIdAt(now),
+			createdAt: now,
+			repo,
+			chore: chore.id,
+			digest,
+			headline,
+			automation: automationId
+		};
+		await writeFileAtomic(join(root, runManifestPath(manifest.runId)), JSON.stringify(manifest, null, 2));
+		briefs.push(`## Brief ${briefs.length + 1} of ${taken.length}: ${repoLabel(repo)}\n\n${prompt ?? ``}\n\n${reportingClause(manifest.runId)}`);
+	}
+	await writeFileAtomic(join(root, briefPath(chore.id)), `# ${chore.title}: what is due\n\n${briefs.join(`\n\n`)}\n`);
+	return {
+		pass: true,
+		output: ``
+	};
+};
 //#endregion
 //#region node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/nodes/identity.js
 var require_identity = /* @__PURE__ */ __commonJSMin(((exports) => {
@@ -12940,212 +14720,6 @@ var sharedChoreSignals = (deps, now = Date.now) => {
 		}
 	};
 };
-var ProbeIdSchema = _enum([
-	"outdated",
-	"audit",
-	"knip",
-	"jscpd",
-	"ui",
-	"bundle",
-	"mutation"
-]);
-var StandaloneSchema = string().optional().describe("The folder that declares it, when that folder is a package the pnpm workspace leaves out and installs on its own (the iOS shell, built with npm on a Mac). The fix goes in that folder's package.json, not the workspace catalog.");
-var OutdatedPackageSchema = object({
-	name: string().describe("The dependency."),
-	current: string().describe("What you are on."),
-	latest: string().describe("What is published."),
-	kind: _enum([
-		"major",
-		"minor",
-		"patch"
-	]).describe("How far apart those are. This is not one number because forty patch releases behind is a morning's work and one major version is a project."),
-	section: string().describe("Which part of the manifest declares it. A major version behind on a build-time tool is a different risk from one that ships."),
-	standalone: StandaloneSchema
-});
-var AdvisorySchema = object({
-	name: string().describe("The dependency it concerns."),
-	severity: _enum([
-		"critical",
-		"high",
-		"moderate",
-		"low",
-		"info"
-	]).describe("How bad it is said to be."),
-	title: string().describe("What it is, in one line. No scoring vector and no reference list: those are for reading on the advisory's own page, and carrying them would put a kilobyte of prose per finding on every poll."),
-	patched: string().optional().describe("Which versions fix it. Absent means no fix has been published, which is exactly when nothing should offer to upgrade and something should say so instead."),
-	dev: boolean().describe("Whether it only reaches build-time tooling, which is a different problem from one that reaches what you ship."),
-	standalone: StandaloneSchema
-});
-var DeadCodeSchema = object({
-	files: number().int().nonnegative().describe("Files nothing reaches."),
-	exports: number().int().nonnegative().describe("Exported things nothing uses."),
-	types: number().int().nonnegative().describe("Types nothing uses."),
-	dependencies: number().int().nonnegative().describe("Declared dependencies nothing imports."),
-	devDependencies: number().int().nonnegative().describe("The same, for build-time ones."),
-	sample: array(string()).describe("A handful of the files, so a reader need not take the count on faith. Counts and a sample rather than the whole list, because an agent re-measures against the live tree anyway.")
-});
-var DuplicationSchema = object({
-	percentage: number().describe("How much of the scanned code is duplicated. A share rather than a count, because a count grows with the repository and would mean something different every quarter."),
-	clones: number().int().nonnegative().describe("How many duplicated stretches were found."),
-	top: array(object({
-		lines: number().int().nonnegative().describe("How long the duplicated stretch is."),
-		first: string().describe("One of the two places."),
-		second: string().describe("The other.")
-	})).describe("The largest of them.")
-});
-var UiScanSchema = object({
-	components: array(string()).describe("The interface's own source files, with tests, stories and generated output left out."),
-	bypasses: array(object({
-		path: string().describe("The file."),
-		count: number().int().positive().describe("How many times, in that file.")
-	})).describe("Where the design system was routed around and a value hard-coded instead. Counted per file, because a reader deciding what to open is served by a file and a number, not by eleven snippets."),
-	idioms: array(object({
-		id: string().describe("Which outdated idiom. Looked up rather than listed here, so a sandbox one version behind can still report one this list has never heard of."),
-		files: array(string()).describe("The files still on it.")
-	})).describe("Files still written the way their framework has since replaced.")
-});
-var BundleSchema = object({
-	dir: string().describe("Which folder was measured. Read from build output already on disk rather than by building, so this is sometimes a commit behind and never leaves anything in your working tree."),
-	totalBytes: number().int().nonnegative().describe("The whole thing, raw."),
-	totalGzip: number().int().nonnegative().describe("The whole thing, compressed. The ratio between the two is the difference between big and big-and-incompressible, which are different problems."),
-	assets: array(object({
-		path: string().describe("The file."),
-		bytes: number().int().nonnegative().describe("Its raw size."),
-		gzip: number().int().nonnegative().describe("Its compressed size.")
-	})).describe("What is in it, piece by piece.")
-});
-var MutationScoreSchema = object({
-	score: number().describe("The share of injected faults the suite caught. Not a coverage figure: coverage says a line ran, this says an assertion depended on it."),
-	killed: number().int().nonnegative().describe("Faults the suite caught."),
-	survived: number().int().nonnegative().describe("Faults it did not: code that can be broken with every test still passing."),
-	inconclusive: number().int().nonnegative().describe("Faults it never got a verdict on, because they would not compile or were configured out. Left out of the score entirely, since neither answer is known."),
-	survivors: array(object({
-		file: string().describe("Where it is."),
-		line: number().int().nonnegative().describe("Which line."),
-		mutator: string().describe("What was changed, in the mutation tool's own vocabulary."),
-		replacement: string().describe("What it became, so a reader can judge whether it matters without opening the file.")
-	})).describe("The surviving faults themselves. A percentage is a mood; a named line with the change that went unnoticed is a morning's work.")
-});
-var ProbeStateSchema = _enum([
-	"ok",
-	"unavailable",
-	"failed"
-]);
-var ProbeFactsSchema = discriminatedUnion("id", [
-	object({
-		id: literal("outdated"),
-		packages: array(OutdatedPackageSchema)
-	}),
-	object({
-		id: literal("audit"),
-		advisories: array(AdvisorySchema)
-	}),
-	object({
-		id: literal("knip"),
-		deadCode: DeadCodeSchema
-	}),
-	object({
-		id: literal("jscpd"),
-		duplication: DuplicationSchema
-	}),
-	object({
-		id: literal("ui"),
-		scan: UiScanSchema
-	}),
-	object({
-		id: literal("bundle"),
-		bundle: BundleSchema
-	}),
-	object({
-		id: literal("mutation"),
-		mutation: MutationScoreSchema
-	})
-]);
-var ProbeResultSchema = object({
-	id: ProbeIdSchema.describe("Which measurement this is."),
-	state: ProbeStateSchema.describe("Whether the tool ran and reported, is not part of this repository at all, or broke. The middle one is not evidence of health: the check simply cannot be made here."),
-	ranAt: number().describe("When it last finished, in milliseconds, which is what its age is measured from."),
-	tookMs: number().int().nonnegative().describe("How long it took. Worth knowing before asking for it again: some of these run for minutes."),
-	facts: ProbeFactsSchema.optional().describe("What it found, including finding nothing, which is a real answer and the one that keeps a chore quiet."),
-	reason: string().optional().describe("Why it broke, quoted from the tool rather than summarised, or, when it never ran, what is missing. Never a sentence built from the check's own name, which would have an unmeasured check claiming there is nothing to measure.")
-});
-var ChorePackageSchema = object({
-	dir: string().describe("Where the package lives."),
-	name: string().describe("What it declares itself as."),
-	engines: record(string(), string()).optional().describe("Which runtime versions it says it needs, verbatim."),
-	dependencies: array(string()).describe("What it depends on."),
-	devDependencies: array(string()).describe("What it needs only to build."),
-	documented: boolean().describe("Whether it has a README, which in this workspace is what a package's own documentation is.")
-});
-var ChoreShapeSchema = object({
-	docs: array(string()).describe("The repository's own architecture documents, when it has any. Their existence is the question: a repository with none has never been through the documentation flow at all."),
-	dockerfiles: array(string()).describe("Container definitions in it."),
-	ci: array(string()).describe("Pipeline definitions in it."),
-	lockfile: boolean().describe("Whether dependencies are pinned to exact versions, which is what makes a security audit mean anything."),
-	packageManifest: boolean().describe("Whether it is a JavaScript project at all. A Rust or Go repository has no majors to be behind on, and offering it those checks would be this surface guessing at what it is looking at."),
-	deps: array(string()).describe("Every dependency name declared anywhere in the repository. Names rather than a verdict about which framework this is, because that judgement belongs to whatever reads this, not to a sandbox baked months ago.")
-});
-var RetiredHotspotSchema = object({
-	path: string(),
-	commits: number(),
-	adds: number(),
-	dels: number(),
-	complexity: number(),
-	score: number(),
-	latestMs: number()
-});
-var ChoreSignalsSchema = object({
-	packages: array(ChorePackageSchema).describe("Each package in the repository, as its own manifest declares it."),
-	shape: ChoreShapeSchema.describe("What the repository is made of, which decides whether a given chore is even a sensible question to ask of it."),
-	hotspots: array(RetiredHotspotSchema).describe("Retired: always empty."),
-	keyModules: array(object({
-		path: string(),
-		exports: number()
-	})).describe("Retired: always empty."),
-	totals: object({
-		files: number().describe("Code files in the repository: source, not data, configuration or prose."),
-		symbols: number().describe("Retired: always zero."),
-		complexity: number().describe("Retired: always zero."),
-		hotspots: number().describe("Retired: always zero.")
-	}).describe("The repository in numbers."),
-	indexed: boolean().describe("Retired: always false, so a build that still ranks hotspots never acts on these.")
-});
-var ChoreOutcomeSchema = _enum([
-	"acted",
-	"reported",
-	"clean"
-]);
-var ChoreLedgerEntrySchema = object({
-	repo: string().describe("Which repository."),
-	chore: string().describe("Which chore."),
-	ranAt: number().describe("When it ran, in milliseconds."),
-	runId: string().describe("The conversation that ran it, so its whole record can be opened."),
-	outcome: ChoreOutcomeSchema.describe("What it concluded: it did something, it wrote something down, or it looked and found the finding to be false. That last one matters most, or the same turn starts again for ever."),
-	digest: string().describe("A fingerprint of the evidence standing at the time. A chore whose evidence has since changed is due again on its own merits; one whose evidence has not stays quiet."),
-	snoozedUntil: number().optional().describe("Not until then, in milliseconds. The chore stays visible and stays out of the badge. Different from switching it off, which is a setting.")
-});
-var RunningProbeSchema = object({
-	repo: string().describe("Which repository."),
-	id: ProbeIdSchema.describe("Which measurement."),
-	askedAt: number().describe("When it was asked for, in milliseconds, so one still waiting can say how long it has waited."),
-	startedAt: number().optional().describe("When it actually began. Absent while it is queued behind another, which is a real and common state: there is one lane for the whole sandbox.")
-});
-object({
-	repos: array(object({
-		repo: string().describe("Which repository."),
-		probes: array(ProbeResultSchema).describe("The expensive measurements, served from a cache with an age on each rather than run on demand."),
-		signals: ChoreSignalsSchema.describe("The cheap facts, worked out fresh every time.")
-	})).describe("Every repository's standing evidence. One answer for all of them, because a badge polls this on a timer and one request per repository is the kind of poll that shows up in a battery graph."),
-	ledger: array(ChoreLedgerEntrySchema).describe("What has already been done about all of it."),
-	running: array(RunningProbeSchema).describe("What is being measured right now and what is waiting behind it. Part of this read rather than a route of its own, because a screen that had to ask twice would show the two halves disagreeing."),
-	node: string().describe("The runtime version this sandbox is actually running, read off the process rather than off a manifest, because what is installed is the fact that matters and a declared range is a wish.")
-});
-var ChoreProbeRequestSchema = object({
-	repo: string().min(1).describe("Which repository."),
-	id: ProbeIdSchema.describe("Which measurement to retake, ahead of its usual schedule.")
-});
-/** @alias */
-var ChoreLedgerWriteSchema = ChoreLedgerEntrySchema;
 //#endregion
 //#region src/server/store.ts
 var CHORES_DIR = join(".intentic", "records", "chores");
@@ -13153,40 +14727,22 @@ var PROBES_FILE = join(CHORES_DIR, "probes.json");
 var LEDGER_FILE = join(CHORES_DIR, "ledger.json");
 var isObject = (value) => typeof value === `object` && value !== null && !Array.isArray(value);
 var readRaw = async (path) => {
-	let text;
-	try {
-		text = await readFile(path, `utf8`);
-	} catch (error) {
-		if (error.code === `ENOENT`) return;
-		throw error;
-	}
+	const text = await readTextIfExists(path);
+	if (text === void 0) return;
 	try {
 		return JSON.parse(text);
 	} catch {
 		throw new Error(`${path} is not JSON; left as it is`);
 	}
 };
-var writeRaw = async (path, value) => {
-	await mkdir(dirname(path), { recursive: true });
-	const scratch = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
-	await writeFile(scratch, `${JSON.stringify(value, void 0, 2)}\n`);
-	await rename(scratch, path);
-};
-var jsonFile = (path) => {
-	let queue = Promise.resolve();
-	return {
-		read: async () => await readRaw(path).catch(() => void 0),
-		update: (change) => {
-			const next = queue.then(async () => {
-				const raw = await readRaw(path);
-				const changed = change(raw);
-				if (changed !== raw) await writeRaw(path, changed);
-			});
-			queue = next.catch(() => void 0);
-			return next;
-		}
-	};
-};
+var jsonFile = (path) => ({
+	read: async () => await readRaw(path).catch(() => void 0),
+	update: (change) => queueOnFile(path, async () => {
+		const raw = await readRaw(path);
+		const changed = change(raw);
+		if (changed !== raw) await writeFileAtomic(path, `${JSON.stringify(changed, void 0, 2)}\n`);
+	})
+});
 var probesOf = (raw) => {
 	if (!isObject(raw)) return {};
 	return Object.fromEntries(Object.entries(raw).map(([repo, probes]) => [repo, Object.fromEntries(Object.entries(isObject(probes) ? probes : {}).flatMap(([id, result]) => {
@@ -13399,719 +14955,6 @@ var createProbeRunner = (deps) => {
 	};
 };
 //#endregion
-//#region node_modules/.pnpm/@intentic+base@1.431.0/node_modules/@intentic/base/dist/format.js
-var SIZE_UNITS = [
-	"B",
-	"KB",
-	"MB",
-	"GB"
-];
-var sizeLabel = (bytes) => {
-	const index = Math.min(SIZE_UNITS.length - 1, bytes === 0 ? 0 : Math.floor(Math.log(bytes) / Math.log(1024)));
-	return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${SIZE_UNITS[index]}`;
-};
-var plural = (count, one, many) => `${count} ${count === 1 ? one : many ?? (/(s|x|z|ch|sh)$/.test(one) ? `${one}es` : `${one}s`)}`;
-//#endregion
-//#region src/chores/digest.ts
-var FNV_OFFSET = 2166136261;
-var FNV_PRIME = 16777619;
-var digestOf = (...parts) => {
-	const input = parts.join(`\u0000`);
-	let hash = FNV_OFFSET;
-	for (let index = 0; index < input.length; index++) {
-		hash = ((hash ^ input.charCodeAt(index)) >>> 0) * FNV_PRIME;
-		hash >>>= 0;
-	}
-	return hash.toString(36).padStart(7, `0`);
-};
-var bucketOf = (count) => count <= 0 ? -1 : Math.floor(Math.log2(count));
-//#endregion
-//#region src/chores/chores.ts
-var DAY_MS = 864e5;
-var AUDIT_REPORT = `/tmp/intentic-chore-audit.json`;
-var KNIP_REPORT = `/tmp/intentic-chore-knip.json`;
-var JSCPD_DIR = `/tmp/intentic-chore-jscpd`;
-var JSCPD_REPORT = `${JSCPD_DIR}/jscpd-report.json`;
-var repoLabel = (repo) => repo === `root` || repo === `` ? `the workspace root repository` : repo;
-var whereOf = (finding) => finding.standalone === void 0 ? `` : ` in ${finding.standalone}`;
-var identityOf = (finding, identity) => finding.standalone === void 0 ? identity : `${finding.standalone}:${identity}`;
-var outdatedLine = (entry) => `${entry.kind} · ${entry.name}${whereOf(entry)} ${entry.current} → ${entry.latest}`;
-var factsOf = (context, id) => {
-	const probe = context.probes.get(id);
-	if (probe?.state !== `ok` || probe.facts === void 0 || probe.facts.id !== id) return;
-	return probe.facts;
-};
-var BLOCKING = /* @__PURE__ */ new Set([`critical`, `high`]);
-var security = {
-	id: `security-advisories`,
-	title: `Patch security advisories`,
-	icon: `shield`,
-	description: `Published advisories against this dependency tree, and the ones whose fix is a version bump.`,
-	kind: `carrying`,
-	criterion: `pnpm audit reports an advisory of high or critical severity against the resolved tree, or against a package the workspace leaves out.`,
-	applies: (signals) => signals.shape.lockfile ? void 0 : `no lockfile`,
-	stance: `act`,
-	needs: [`audit`],
-	cadenceMs: 0,
-	automation: {
-		cron: `0 4 * * *`,
-		guard: `{ ${AUDIT_COMMAND}; } > ${AUDIT_REPORT}; [ "$(jq -s '[.[] | .metadata.vulnerabilities? // empty | (.high // 0) + (.critical // 0)] | add // 0' ${AUDIT_REPORT} 2>/dev/null || echo 0)" -gt 0 ]`,
-		note: `nightly · high + critical only`,
-		report: AUDIT_REPORT,
-		woke: `pnpm audit's report for this workspace is in ${AUDIT_REPORT}, a stream of JSON documents (read it with \`jq -s\`): pnpm's own report first, then for each package the workspace leaves out a \`{"standalone": dir}\` line and that package's report. It woke you because it carries a high or critical advisory.`
-	},
-	assess: (context) => {
-		const facts = factsOf(context, `audit`);
-		if (facts === void 0) return;
-		const blocking = facts.advisories.filter((advisory) => BLOCKING.has(advisory.severity));
-		if (blocking.length === 0) return;
-		const production = blocking.filter((advisory) => !advisory.dev);
-		const patchable = blocking.filter((advisory) => advisory.patched !== void 0);
-		return {
-			headline: `${plural(blocking.length, `advisory`, `advisories`)}, ${patchable.length} with a published fix`,
-			detail: blocking.toSorted((left, right) => left.name.localeCompare(right.name)).map((advisory) => `${advisory.severity} · ${advisory.name}${whereOf(advisory)}, ${advisory.title}${advisory.patched === void 0 ? ` (no patch yet)` : ``}`),
-			digest: digestOf(...blocking.map((advisory) => identityOf(advisory, `${advisory.name}@${advisory.severity}`)).toSorted()),
-			severity: production.length > 0 ? `warning` : `info`,
-			why: `pnpm audit reports ${plural(blocking.length, `high or critical advisory`, `high or critical advisories`)} against ${repoLabel(context.repo)}, ${production.length} reaching a production dependency path, ${patchable.length} with a published patched range: ${blocking.map((advisory) => `${advisory.name}${whereOf(advisory)} (${advisory.severity}${advisory.dev ? `, dev-only` : ``}${advisory.patched === void 0 ? `, no patch` : `, fixed in ${advisory.patched}`})`).join(`; `)}.`
-		};
-	},
-	diagnosis: `An advisory with a published fix is a version bump someone has to actually make; one without is a risk to decide about.`,
-	goal: "For each advisory, establish whether this workspace reaches the vulnerable code path at all: a transitive dependency of a build-time tool is a different problem from one in a running service. Where the fix is a version bump the lockfile can absorb, make it. Where it needs a real upgrade or has no patch published, leave it and say what it would take. Never rewrite application code to route around a CVE. An advisory named \"in <folder>\" is in a package the pnpm workspace leaves out and installs on its own: bump it in that folder's package.json, and check it by auditing a scratch copy of the folder (`pnpm install --lockfile-only --ignore-workspace`, then `pnpm audit --ignore-workspace`), never by leaving a lockfile in it.",
-	done: "Done when `pnpm audit`, and the scratch-copy audit of any folder you touched, reports fewer high/critical advisories than it did, and the type-check and tests of what it changed pass."
-};
-var OUTDATED_NOISE_FLOOR = 20;
-var dependencies = {
-	id: `dependencies-outdated`,
-	title: `Update dependencies`,
-	icon: `arrow-circle-up`,
-	description: `How far behind the registry this tree has drifted, and which majors are waiting.`,
-	kind: `accruing`,
-	criterion: `A dependency is a major version behind, or more than 20 are behind by any amount.`,
-	applies: (signals) => signals.shape.packageManifest ? void 0 : `no package.json`,
-	stance: `act`,
-	needs: [`outdated`],
-	cadenceMs: 30 * DAY_MS,
-	assess: (context) => {
-		const facts = factsOf(context, `outdated`);
-		if (facts === void 0) return;
-		const majors = facts.packages.filter((entry) => entry.kind === `major`);
-		if (majors.length === 0 && facts.packages.length < OUTDATED_NOISE_FLOOR) return;
-		return {
-			headline: majors.length === 0 ? `${plural(facts.packages.length, `package`)} behind` : `${plural(majors.length, `major`)} waiting, ${facts.packages.length} behind in total`,
-			detail: majors.toSorted((left, right) => left.name.localeCompare(right.name)).map(outdatedLine),
-			digest: digestOf(...majors.map((entry) => identityOf(entry, `${entry.name}@${entry.latest}`)).toSorted(), `total:${bucketOf(facts.packages.length)}`),
-			severity: `info`,
-			why: `pnpm outdated reports ${plural(facts.packages.length, `dependency`, `dependencies`)} behind the registry in ${repoLabel(context.repo)}, ${majors.length} of them by a major version${majors.length === 0 ? `` : `: ${majors.map((entry) => `${entry.name}${whereOf(entry)} ${entry.current} → ${entry.latest}`).join(`; `)}`}.`
-		};
-	},
-	diagnosis: `Version drift is cheap to fix continuously and expensive to fix in one go, because the majors start depending on each other.`,
-	goal: "Take the patch and minor upgrades in one pass: those are what the lockfile can absorb without argument. Then take the majors ONE AT A TIME, reading each one's changelog for breaking changes before you touch anything, and stop at the first one that needs more than a mechanical fix: leave it, and say what it would take. Do not batch majors; a failing test after eight of them is a bisect nobody wanted. Where a manifest says `catalog:`, the version lives in the catalog in pnpm-workspace.yaml: bump it there, once, then `pnpm install`. A dependency named \"in <folder>\" is in a package the workspace leaves out and installs on its own, so it is bumped in that folder's package.json.",
-	done: `Done when the type-check and tests of what it changed pass, and your summary names every major you took and every one you left, with the reason.`
-};
-var deadCode = {
-	id: `dead-code`,
-	title: `Clear out dead code`,
-	icon: `trash`,
-	description: `Files, exports and dependencies nothing in this repository references any more.`,
-	kind: `accruing`,
-	criterion: `knip reports at least one unreferenced file, export or dependency.`,
-	applies: (signals) => signals.shape.packageManifest ? void 0 : `no package.json`,
-	stance: `act`,
-	needs: [`knip`],
-	cadenceMs: 14 * DAY_MS,
-	automation: {
-		cron: `0 3 * * *`,
-		guard: `pnpm exec knip --version >/dev/null 2>&1 || { echo "knip is not a devDependency of this repo"; exit 1; }; pnpm exec knip --reporter json > ${KNIP_REPORT} && { echo "no dead code"; exit 1; }`,
-		note: `nightly · wakes only on findings`,
-		report: KNIP_REPORT,
-		woke: `knip's findings for this workspace are in ${KNIP_REPORT} (JSON), and it woke you because there are some.`
-	},
-	assess: (context) => {
-		const facts = factsOf(context, `knip`);
-		if (facts === void 0) return;
-		const { files, exports, types, dependencies: unusedDeps, devDependencies, sample } = facts.deadCode;
-		if (files + exports + types + unusedDeps + devDependencies === 0) return;
-		return {
-			headline: `${plural(files, `unreferenced file`)}, ${plural(exports + types, `unused export`)}, ${plural(unusedDeps + devDependencies, `unused dependency`, `unused dependencies`)}`,
-			detail: sample.map((path) => `unreferenced · ${path}`),
-			digest: digestOf(...sample.toSorted(), `exports:${bucketOf(exports + types)}`, `deps:${bucketOf(unusedDeps + devDependencies)}`),
-			severity: `info`,
-			why: `knip reports ${plural(files, `unreferenced file`)}, ${exports + types} unused exports and ${unusedDeps + devDependencies} unused dependencies in ${repoLabel(context.repo)}${sample.length === 0 ? `` : `, among them ${sample.join(`, `)}`}.`
-		};
-	},
-	diagnosis: `Code nothing reaches still has to be read, type-checked and kept compiling by everyone who works nearby.`,
-	goal: "Re-run knip yourself first: this measurement is hours old and the tree has moved. Then check each finding against how the file is actually used: knip is confidently wrong about anything reachable from OUTSIDE the repository, which means a package's public entry points, files a bundler or framework loads by convention, and types consumed only by a downstream package. Delete what is genuinely unreachable. Leave the false positives and list them in one line each, so the next run's reader knows they were considered rather than missed.",
-	done: `Done when knip reports fewer findings, the type-check and tests of what it changed pass, and nothing you deleted is reachable from another package.`
-};
-var DUPLICATION_FLOOR = 5;
-var duplication = {
-	id: `duplication`,
-	title: `Find duplication worth collapsing`,
-	icon: `clone`,
-	description: `Copy-paste that has grown past a fifth of a percent of the tree. Reports only, extracting is a design call.`,
-	kind: `drifting`,
-	criterion: `jscpd reports more than 5% of the scanned tree duplicated.`,
-	stance: `report`,
-	needs: [`jscpd`],
-	cadenceMs: 30 * DAY_MS,
-	automation: {
-		cron: `0 3 * * 1`,
-		guard: `pnpm dlx jscpd ${WORKSPACE_ROOT_JSCPD_EXCLUDE_ARG} --reporters json --output ${JSCPD_DIR} --min-lines 12 --threshold 100 . >/dev/null 2>&1; [ "$(jq '.statistics.total.percentage // 0 | floor' ${JSCPD_REPORT} 2>/dev/null || echo 0)" -ge ${DUPLICATION_FLOOR} ]`,
-		note: `weekly · wakes above ${DUPLICATION_FLOOR}% duplication`,
-		report: JSCPD_REPORT,
-		woke: `jscpd's clone report for this workspace is in ${JSCPD_REPORT}, and it woke you because duplication is above ${DUPLICATION_FLOOR}%.`
-	},
-	assess: (context) => {
-		const facts = factsOf(context, `jscpd`);
-		if (facts === void 0 || facts.duplication.percentage < DUPLICATION_FLOOR) return;
-		const { percentage, clones, top } = facts.duplication;
-		return {
-			headline: `${percentage.toFixed(1)}% of the tree is duplicated, across ${plural(clones, `clone`)}`,
-			detail: top.map((clone) => `${clone.lines} lines · ${clone.first} ↔ ${clone.second}`),
-			digest: digestOf(`pct:${Math.round(percentage)}`, ...top.map((clone) => `${clone.first}|${clone.second}`).toSorted()),
-			severity: `info`,
-			why: `jscpd reports ${percentage.toFixed(1)}% duplication across ${plural(clones, `clone`)} in ${repoLabel(context.repo)}; the largest are ${top.map((clone) => `${clone.first} ↔ ${clone.second} (${clone.lines} lines)`).join(`; `)}.`
-		};
-	},
-	diagnosis: `Duplication only costs anything when the copies have to change together, and only some of it does.`,
-	goal: "Report the clones where the copies genuinely have to change together. For each: cite both file:line ranges, say what the shared concept actually is, and name where the extraction would live. Then say explicitly which of the reported clones you are NOT recommending against: generated files, deliberately repetitive tests, and lookalikes owned by different subsystems, so the next reader knows the list was triaged rather than truncated.",
-	done: `Done when every clone in the report has either a named extraction or a one-line reason it should stay.`
-};
-var MUTATION_FLOOR = 60;
-var testStrength = {
-	id: `test-strength`,
-	title: `Strengthen tests that would not notice a bug`,
-	icon: `list-check`,
-	description: `Whether the suite would actually fail if the code broke, which is a different question from whether it passes.`,
-	kind: `accruing`,
-	criterion: `Stryker's mutation score for the repo is under ${MUTATION_FLOOR}%.`,
-	stance: `act`,
-	needs: [`mutation`],
-	cadenceMs: 7 * DAY_MS,
-	assess: (context) => {
-		const facts = factsOf(context, `mutation`);
-		if (facts === void 0 || facts.mutation.score >= MUTATION_FLOOR) return;
-		const { score, killed, survived, survivors } = facts.mutation;
-		return {
-			headline: `${survived} injected faults went unnoticed, ${score}% of them caught`,
-			detail: survivors.map((one) => `${one.file}:${one.line} · ${one.mutator} → ${one.replacement} · survived`),
-			digest: digestOf(`bucket:${bucketOf(100 - score)}`, ...survivors.map((one) => `${one.file}:${one.line}`).toSorted()),
-			severity: `info`,
-			why: `Stryker caught ${killed} of ${killed + survived} injected faults in ${repoLabel(context.repo)} (${score}%), under the ${MUTATION_FLOOR}% floor. Code that can be changed with every test still passing: ${survivors.map((one) => `${one.file}:${one.line} (${one.mutator} → ${one.replacement})`).join(`; `)}.`
-		};
-	},
-	diagnosis: `Tests that run the code without checking what it produced pass whether or not the code is right, and no other check in this repository can tell the difference.`,
-	goal: "Take the survivors one at a time and, for each, decide which of two things it is. Either the mutation changes behaviour somebody depends on, in which case add the assertion that would have failed — usually at a BOUNDARY, and usually exact where the existing test was relational: pinning `bucketOf(0)` to its value catches what `not.toBe(bucketOf(1))` cannot. Or it is an equivalent mutant, code whose change genuinely cannot be observed, in which case say so and leave it. Do not chase the percentage: adding an assertion nobody needs to satisfy a number is exactly the ceremony this is meant to detect.",
-	done: `Done when every named survivor has either a new assertion that fails without the change, or a one-line note saying why it cannot be observed.`
-};
-var documentation = {
-	id: `documentation-refresh`,
-	title: `Document what nothing explains`,
-	icon: `file-edit`,
-	description: `Packages in this repository with no README, new ones first.`,
-	kind: `drifting`,
-	criterion: `A workspace package has no README.`,
-	applies: (signals) => signals.packages.length > 0 ? void 0 : `not a workspace`,
-	stance: `act`,
-	needs: [],
-	cadenceMs: 90 * DAY_MS,
-	assess: (context) => {
-		const undocumented = context.signals.packages.filter((entry) => !entry.documented);
-		if (undocumented.length === 0) return;
-		return {
-			headline: `${plural(undocumented.length, `package`)} of ${context.signals.packages.length} have no document`,
-			detail: undocumented.map((entry) => `${entry.name} · ${entry.dir}`),
-			digest: digestOf(...undocumented.map((entry) => entry.dir).toSorted()),
-			severity: `info`,
-			why: `${plural(undocumented.length, `package`)} of ${context.signals.packages.length} in ${repoLabel(context.repo)} have no README: ${undocumented.map((entry) => entry.dir).join(`, `)}.`
-		};
-	},
-	diagnosis: `A package nobody can read the shape of gets worked in by guesswork, and the guesses accumulate.`,
-	goal: "Follow this workspace's own documentation conventions: read them first, they are not optional and they are not generic. For each undocumented package, read the package before you write a word about it, and produce the document its conventions call for: what the package is FOR, how it fits the system, and which files matter. Explain at the module level. Never describe code line by line, and never document a package you did not read.",
-	done: `Done when every package you named has a document that a newcomer could use to find the file they need, and no other file changed.`
-};
-var NODE_EOL = {
-	16: `2023-09-11`,
-	18: `2025-04-30`,
-	20: `2026-04-30`,
-	22: `2027-04-30`,
-	24: `2028-04-30`
-};
-var EOL_HORIZON_MS = 90 * DAY_MS;
-var runtime = {
-	id: `runtime-eol`,
-	title: `Move off an end-of-life runtime`,
-	icon: `bolt`,
-	description: `Whether the Node this sandbox runs still receives security patches.`,
-	kind: `carrying`,
-	criterion: `The Node release this sandbox runs is past its end-of-life date, or within 90 days of it.`,
-	applies: (signals) => signals.shape.packageManifest ? void 0 : `no package.json`,
-	stance: `act`,
-	needs: [],
-	cadenceMs: 0,
-	assess: (context) => {
-		const major = Number.parseInt(context.node.replace(/^v/, ``), 10);
-		const eol = NODE_EOL[major];
-		if (Number.isNaN(major) || eol === void 0) return;
-		const eolMs = Date.parse(`${eol}T00:00:00Z`);
-		if (context.nowMs < eolMs - EOL_HORIZON_MS) return;
-		const past = context.nowMs >= eolMs;
-		const days = Math.round(Math.abs(eolMs - context.nowMs) / DAY_MS);
-		const pinned = context.signals.packages.filter((entry) => entry.engines?.[`node`] !== void 0);
-		return {
-			headline: past ? `Node ${major} stopped receiving security patches ${days} days ago` : `Node ${major} reaches end of life in ${days} days`,
-			detail: [
-				`running · ${context.node}`,
-				`end of life · ${eol}`,
-				...pinned.map((entry) => `pinned · ${entry.name} requires node ${entry.engines?.[`node`] ?? ``}`)
-			],
-			digest: digestOf(`node:${major}`, past ? `eol` : `approaching`),
-			severity: past ? `warning` : `info`,
-			why: `This sandbox runs ${context.node}, and Node ${major} ${past ? `reached end of life on ${eol}` : `reaches end of life on ${eol}`}, ${plural(pinned.length, `package`)} in ${repoLabel(context.repo)} pin a node engine range.`
-		};
-	},
-	diagnosis: `An unsupported runtime stops receiving security patches, so every advisory against it stays open permanently.`,
-	goal: "Establish what actually pins this runtime: the image's own base, the workspace's nodeVersion, and each package's engines range. Propose the smallest move to a supported LTS, which of those pins have to change, in what order, and what is likely to break at that boundary. Make the pin changes that are mechanical; do NOT attempt the image rebuild itself.",
-	done: `Done when the pins name a supported release, the type-check and tests of what it changed pass on it, and anything needing a rebuild is named as such.`
-};
-var CATEGORIES = [
-	{
-		category: `date handling`,
-		members: [
-			`moment`,
-			`dayjs`,
-			`date-fns`,
-			`luxon`,
-			`js-joda`
-		]
-	},
-	{
-		category: `HTTP clients`,
-		members: [
-			`axios`,
-			`got`,
-			`node-fetch`,
-			`superagent`,
-			`undici`,
-			`request`
-		]
-	},
-	{
-		category: `schema validation`,
-		members: [
-			`zod`,
-			`yup`,
-			`joi`,
-			`ajv`,
-			`superstruct`,
-			`valibot`
-		]
-	},
-	{
-		category: `utility belts`,
-		members: [
-			`lodash`,
-			`underscore`,
-			`ramda`,
-			`remeda`
-		]
-	},
-	{
-		category: `state stores`,
-		members: [
-			`redux`,
-			`mobx`,
-			`zustand`,
-			`jotai`,
-			`recoil`,
-			`pinia`,
-			`valtio`
-		]
-	},
-	{
-		category: `UUID generation`,
-		members: [
-			`uuid`,
-			`nanoid`,
-			`cuid`,
-			`shortid`,
-			`ulid`
-		]
-	},
-	{
-		category: `test runners`,
-		members: [
-			`jest`,
-			`mocha`,
-			`ava`,
-			`tap`
-		]
-	}
-];
-var libraries = {
-	id: `library-overlap`,
-	title: `Settle on one library per job`,
-	icon: `box`,
-	description: `Two dependencies solving the same problem, both shipped, both maintained, one picked at random.`,
-	kind: `drifting`,
-	criterion: `Two or more installed dependencies do the same job.`,
-	applies: (signals) => signals.packages.length > 0 ? void 0 : `not a workspace`,
-	stance: `report`,
-	needs: [],
-	cadenceMs: 90 * DAY_MS,
-	assess: (context) => {
-		const installed = new Set(context.signals.packages.flatMap((entry) => [...entry.dependencies, ...entry.devDependencies]));
-		const collisions = CATEGORIES.map(({ category, members }) => ({
-			category,
-			found: members.filter((member) => installed.has(member))
-		})).filter(({ found }) => found.length > 1);
-		if (collisions.length === 0) return;
-		return {
-			headline: `${plural(collisions.length, `job`)} done by more than one library`,
-			detail: collisions.map(({ category, found }) => `${category} · ${found.join(`, `)}`),
-			digest: digestOf(...collisions.map(({ category, found }) => `${category}:${found.toSorted().join(`+`)}`).toSorted()),
-			severity: `info`,
-			why: `${repoLabel(context.repo)} depends on more than one library for the same job: ${collisions.map(({ category, found }) => `${category} (${found.join(`, `)})`).join(`; `)}.`
-		};
-	},
-	diagnosis: `Two libraries for one job means both ship, both need upgrading, and new code picks whichever the neighbouring file used.`,
-	goal: "For each overlapping pair, find out which one is actually used. How many call sites each has, whether one is a transitive dependency nobody chose, and whether either is unmaintained. Recommend the one to keep and estimate the migration honestly, including the call sites where the two libraries genuinely differ in behaviour. Where the overlap is deliberate or the second is only transitive, say so and close the question.",
-	done: `Done when every overlapping pair has a recommendation with a call-site count behind it, or a reason the overlap is fine.`
-};
-var DETAIL_LIMIT = 8;
-var FRAMEWORK_LABELS = UI_FRAMEWORKS.map((framework) => framework.label).join(`, `);
-var needsFramework = (signals) => frameworksOf(signals.shape.deps).length > 0 ? void 0 : `no ${FRAMEWORK_LABELS}`;
-var BUNDLE_SHARE_FLOOR = 50;
-var BUNDLE_MIN_ASSETS = 3;
-var stableAsset = (path) => path.replace(/[.-](?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{8,}(\.[a-z0-9]+)$/, `$1`);
-var bundleWeight = {
-	id: `bundle-weight`,
-	title: `Split what the browser downloads first`,
-	icon: `download`,
-	description: `What the last build put on disk, and whether it arrives as one download or several.`,
-	kind: `accruing`,
-	criterion: `A single asset is more than half of the build's total transfer size.`,
-	applies: needsFramework,
-	stance: `report`,
-	needs: [`bundle`],
-	cadenceMs: 30 * DAY_MS,
-	assess: (context) => {
-		const facts = factsOf(context, `bundle`);
-		if (facts === void 0) return;
-		const { assets, totalGzip, dir } = facts.bundle;
-		if (assets.length < BUNDLE_MIN_ASSETS || totalGzip === 0) return;
-		const ranked = assets.toSorted((left, right) => right.gzip - left.gzip);
-		const largest = ranked[0];
-		if (largest === void 0) return;
-		const share = largest.gzip / totalGzip * 100;
-		if (share < BUNDLE_SHARE_FLOOR) return;
-		return {
-			headline: `${largest.path} is ${Math.round(share)}% of the ${sizeLabel(totalGzip)} this build ships`,
-			detail: ranked.slice(0, DETAIL_LIMIT).map((asset) => `${sizeLabel(asset.gzip)} gzipped · ${asset.path} (${sizeLabel(asset.bytes)} on disk)`),
-			digest: digestOf(`total:${bucketOf(totalGzip)}`, ...ranked.slice(0, 5).map((asset) => stableAsset(asset.path)).toSorted()),
-			severity: `info`,
-			why: `The build output in ${dir}/ of ${repoLabel(context.repo)} is ${sizeLabel(totalGzip)} gzipped across ${plural(assets.length, `asset`)}, and ${largest.path} alone is ${sizeLabel(largest.gzip)} of it: ${Math.round(share)}%. The next largest are ${ranked.slice(1, 4).map((asset) => `${asset.path} (${sizeLabel(asset.gzip)})`).join(`, `)}. This is the last build someone ran, read off disk; nothing rebuilt it to measure.`
-		};
-	},
-	diagnosis: `Everything in the first chunk is downloaded and parsed before anything renders, whether or not the visitor needed it.`,
-	goal: "Find out what is actually IN the dominant chunk before proposing anything: the repository's own bundler can report this, and a recommendation made without it is guesswork. Then report the split worth making: which routes or features could load on demand, which dependencies are pulled in wholesale for one function, and which are only used behind an interaction nobody has yet had. Name the boundary for each and estimate what it saves. Where the chunk is genuinely all first-paint code, say so and close it.",
-	done: `Done when every recommendation names a specific import boundary and the bytes it would move out of the first download.`
-};
-var frameworkIdiom = {
-	id: `framework-idiom`,
-	title: `Finish the framework migrations`,
-	icon: `history`,
-	description: `Code still written the way the framework used to recommend, long after it stopped.`,
-	kind: `accruing`,
-	criterion: `A file uses a framework idiom that framework's own maintainers have replaced.`,
-	applies: needsFramework,
-	stance: `act`,
-	needs: [`ui`],
-	cadenceMs: 60 * DAY_MS,
-	assess: (context) => {
-		const facts = factsOf(context, `ui`);
-		if (facts === void 0) return;
-		const frameworks = new Set(frameworksOf(context.signals.shape.deps).map((framework) => framework.id));
-		const found = facts.scan.idioms.flatMap(({ id, files }) => {
-			const rule = idiomRule(id);
-			return rule === void 0 || !frameworks.has(rule.framework) || files.length === 0 ? [] : [{
-				rule,
-				files
-			}];
-		});
-		if (found.length === 0) return;
-		const total = found.reduce((sum, entry) => sum + entry.files.length, 0);
-		const ranked = found.toSorted((left, right) => right.files.length - left.files.length);
-		return {
-			headline: `${plural(found.length, `retired idiom`)} still in use, across ${plural(total, `file`)}`,
-			detail: ranked.map((entry) => `${plural(entry.files.length, `file`)} · ${entry.rule.label} → ${entry.rule.replacement}`),
-			digest: digestOf(...ranked.map((entry) => `${entry.rule.id}:${bucketOf(entry.files.length)}`).toSorted()),
-			severity: `info`,
-			why: `${repoLabel(context.repo)} still uses ${plural(found.length, `idiom`)} its framework has replaced: ${ranked.map((entry) => `${entry.rule.label} in ${plural(entry.files.length, `file`)} (replaced by ${entry.rule.replacement})`).join(`; `)}. A sample of the files: ${ranked.flatMap((entry) => entry.files.slice(0, 3)).slice(0, DETAIL_LIMIT).join(`, `)}.`
-		};
-	},
-	diagnosis: `A retired idiom keeps working until the major release that drops it, and then it is an emergency inside somebody else's upgrade.`,
-	goal: "Take ONE idiom, the one with the most files, and no more. Convert the files where the conversion is mechanical and the behaviour is provably identical. Stop at the first file that needs a design decision: a class component with genuine error-boundary semantics, an NgModule that something outside the repository imports: leave it, and say what it would take. Do not convert an idiom the repository has deliberately kept: if the newest code uses it too, that is a choice, and reporting it as one is the useful answer.",
-	done: `Done when a re-scan reports fewer files on that idiom, the type-check and tests of what it changed pass, and every file you skipped has a one-line reason.`
-};
-var componentOverlap = {
-	id: `component-overlap`,
-	title: `Settle on one component per job`,
-	icon: `copy`,
-	description: `Components built twice, the same name in two places, or the same logic under two names.`,
-	kind: `drifting`,
-	criterion: `Two component files reduce to the same name, or a duplicated block spans two components.`,
-	applies: needsFramework,
-	stance: `report`,
-	needs: [`ui`, `jscpd`],
-	cadenceMs: 90 * DAY_MS,
-	assess: (context) => {
-		const ui = factsOf(context, `ui`);
-		const jscpd = factsOf(context, `jscpd`);
-		if (ui === void 0 || jscpd === void 0) return;
-		const byStem = /* @__PURE__ */ new Map();
-		for (const path of ui.scan.components) {
-			const stem = componentStem(path);
-			if (stem !== void 0) byStem.set(stem, [...byStem.get(stem) ?? [], normalizePath(path)]);
-		}
-		const families = [...byStem].filter(([, paths]) => paths.length > 1).map(([stem, paths]) => ({
-			stem,
-			paths: paths.toSorted()
-		})).toSorted((left, right) => right.paths.length - left.paths.length);
-		const inventory = new Set(ui.scan.components.map(normalizePath));
-		const pairs = jscpd.duplication.top.filter((clone) => inventory.has(normalizePath(clone.first)) && inventory.has(normalizePath(clone.second)));
-		if (families.length === 0 && pairs.length === 0) return;
-		const parts = [...families.length === 0 ? [] : [`${plural(families.length, `name`)} used by more than one component`], ...pairs.length === 0 ? [] : [`${plural(pairs.length, `clone`)} spanning two of them`]];
-		return {
-			headline: parts.join(`, `),
-			detail: [...families.slice(0, DETAIL_LIMIT).map((family) => `${family.stem} · ${family.paths.join(`, `)}`), ...pairs.map((clone) => `${clone.lines} shared lines · ${normalizePath(clone.first)} ↔ ${normalizePath(clone.second)}`)],
-			digest: digestOf(...families.map((family) => `${family.stem}:${family.paths.join(`+`)}`).toSorted(), ...pairs.map((clone) => `${normalizePath(clone.first)}|${normalizePath(clone.second)}`).toSorted()),
-			severity: `info`,
-			why: `${repoLabel(context.repo)} has ${parts.join(` and `)}, out of ${plural(ui.scan.components.length, `component file`)} scanned. ${families.length === 0 ? `` : `The names: ${families.slice(0, DETAIL_LIMIT).map((family) => `${family.stem} (${family.paths.join(`, `)})`).join(`; `)}. `}${pairs.length === 0 ? `` : `The clones: ${pairs.map((clone) => `${normalizePath(clone.first)} ↔ ${normalizePath(clone.second)}, ${clone.lines} lines`).join(`; `)}.`}`
-		};
-	},
-	diagnosis: `A component built twice is maintained once, whichever copy the next person happens to open is the one that gets the fix.`,
-	goal: "Read every file in each group before saying anything about it; a shared name is a reason to look, not a finding on its own. For each group, say whether these genuinely do the same job, and if they do, name the one to keep and count the call sites that would have to move. Where the answer is that the same LOGIC is duplicated rather than the whole component: the same fetch and loading state, the same form validation, the same list virtualization written twice: say so, and name the hook or composable it should become and where it would live. Where two components share a name and nothing else, say that too and close it: a false family is worth one line, and the next reader needs to know it was considered.",
-	done: `Done when every group has either a component to keep with a call-site count, a shared unit to extract with a home, or a reason it is fine.`
-};
-var tailwindBypass = {
-	id: `tailwind-arbitrary-values`,
-	title: `Put hard-coded styles back on the scale`,
-	icon: `palette`,
-	description: `Colours and sizes written inline in the markup, around the theme that already defines them.`,
-	kind: `drifting`,
-	criterion: `A Tailwind class hard-codes a colour or a pixel size instead of using the theme's scale.`,
-	applies: (signals) => usesTailwind(signals.shape.deps) ? void 0 : `no Tailwind`,
-	stance: `act`,
-	needs: [`ui`],
-	cadenceMs: 30 * DAY_MS,
-	assess: (context) => {
-		const facts = factsOf(context, `ui`);
-		if (facts === void 0) return;
-		const { bypasses } = facts.scan;
-		if (bypasses.length === 0) return;
-		const total = bypasses.reduce((sum, entry) => sum + entry.count, 0);
-		const worst = bypasses.toSorted((left, right) => right.count - left.count).slice(0, DETAIL_LIMIT);
-		return {
-			headline: `${plural(total, `hard-coded value`)} across ${plural(bypasses.length, `file`)}`,
-			detail: worst.map((entry) => `${entry.path} · ${plural(entry.count, `value`)}`),
-			digest: digestOf(...worst.map((entry) => entry.path).toSorted(), `files:${bucketOf(bypasses.length)}`, `total:${bucketOf(total)}`),
-			severity: `info`,
-			why: `${repoLabel(context.repo)} has ${plural(total, `Tailwind class`, `Tailwind classes`)} hard-coding a colour or a pixel size across ${plural(bypasses.length, `file`)}; the heaviest are ${worst.slice(0, 5).map((entry) => `${entry.path} (${entry.count})`).join(`, `)}.`
-		};
-	},
-	diagnosis: `Every inline colour is a place the theme cannot reach, a palette change lands everywhere except the files that opted out of it.`,
-	goal: "Read the theme first: the Tailwind config, or the CSS that defines the tokens, so you know what the scale actually offers. Then replace the values that have a token: an exact palette match, a spacing step, a type size. Where a value is CLOSE to a token but not equal, do not round it silently; that is a visual change wearing a refactor's clothes. List those separately with both values and let the owner decide. Where a value has no token and should: a brand colour used in nine places, say that the theme is missing an entry rather than editing nine files.",
-	done: `Done when a re-scan reports fewer hard-coded values, nothing renders differently, and every value you left has a one-line reason.`
-};
-var survey = ({ id, title, icon, description, diagnosis, goal, done, cadenceDays, applies }) => ({
-	id,
-	title,
-	icon,
-	description,
-	kind: `surveying`,
-	criterion: `${cadenceDays} days have passed since this review was last run.`,
-	applies,
-	stance: `report`,
-	needs: [],
-	cadenceMs: cadenceDays * DAY_MS,
-	survey: true,
-	assess: (context) => ({
-		headline: `Not surveyed in ${cadenceDays} days`,
-		detail: [`Cadence · every ${cadenceDays} days`],
-		digest: digestOf(id, `period:${Math.floor(context.nowMs / (cadenceDays * DAY_MS))}`),
-		severity: `info`,
-		why: `This is a periodic review of ${repoLabel(context.repo)}, run every ${cadenceDays} days; nothing measured it, it is due because it has been that long.`
-	}),
-	diagnosis,
-	goal,
-	done
-});
-var PATTERNS_FLOOR = 25;
-var patterns = survey({
-	id: `standardize-patterns`,
-	title: `Standardize the cross-cutting patterns`,
-	icon: `sitemap`,
-	description: `Error handling, validation, logging, configuration, retries, pagination, the things every file does slightly differently.`,
-	diagnosis: `Cross-cutting concerns drift one file at a time, and the cost only shows up when someone has to work across several of them.`,
-	goal: "Pick the cross-cutting concerns this repository actually has: error handling, input validation, logging, configuration, retries, pagination, serialization, and for each, survey how it is done. Name the dominant pattern, the outliers, and which of the outliers are deliberate. Recommend ONE convention per concern with a file to point at as the reference implementation, and estimate the size of the conversion. Do not convert anything.",
-	done: `Done when each concern has a named convention, a reference file, and a count of the sites that diverge from it.`,
-	cadenceDays: 90,
-	applies: (signals) => signals.totals.files >= PATTERNS_FLOOR ? void 0 : `only ${signals.totals.files} code files`
-});
-var deprecated = survey({
-	id: `deprecated-apis`,
-	title: `Audit deprecated APIs`,
-	icon: `exclamation-triangle`,
-	description: `Language, runtime and framework APIs this code still uses that their own maintainers have moved on from.`,
-	diagnosis: `A deprecated API works right up until the upgrade that removes it, and then it is an emergency during someone else's migration.`,
-	goal: "Survey what this repository uses that its own dependencies have deprecated: read the framework and runtime versions in use, check their deprecation notices, and search for the call sites. Include the repository's OWN deprecations: anything its code marks as deprecated and still calls. Rank by when each one actually breaks, not by how many call sites it has, and name the replacement for each. Change nothing.",
-	done: `Done when every deprecation has call sites cited, a replacement named, and the release it is expected to break in.`,
-	cadenceDays: 90,
-	applies: (signals) => signals.shape.packageManifest ? void 0 : `no package.json`
-});
-var documentationDrift = survey({
-	id: `documentation-drift`,
-	title: `Re-read the documentation against the code`,
-	icon: `file`,
-	description: `Whether what the documents claim is still what the code does, the drift no tool can measure.`,
-	diagnosis: `Documentation is trusted in proportion to how recently it was true, and a document that is quietly wrong is worse than a missing one.`,
-	goal: "Read this repository's documents (the map in docs/architecture, the guides in docs/guide, the package READMEs) against the code they describe. Report every claim that is no longer true, citing the document line and the file that contradicts it. Prioritise the claims someone would ACT on, where a subsystem lives, what owns what, which file to change: over prose that has merely aged. Do not rewrite the documents; produce the list of what is wrong.",
-	done: `Done when every document has been read and every false claim is listed with both sides cited.`,
-	cadenceDays: 90,
-	applies: (signals) => signals.shape.docs.length > 0 ? void 0 : `no architecture documents`
-});
-var pipelines = survey({
-	id: `ci-hygiene`,
-	title: `Tighten the CI pipeline`,
-	icon: `bolt`,
-	description: `What the pipeline re-does every run: uncached installs, rebuilt layers, jobs that could run in parallel.`,
-	diagnosis: `A slow pipeline is paid on every push by everyone, and it degrades one uncached step at a time without anyone deciding to.`,
-	goal: "Read this repository's pipeline definitions and report what it pays for repeatedly: dependency installs with no cache key, build outputs recomputed between jobs, steps that are serial for no reason, and matrix legs that duplicate each other's work. For each, name the file and step, say roughly what it costs per run, and give the change that would fix it. Where a step is slow because it genuinely has to be, say so: a pipeline that is honestly expensive is not a finding.",
-	done: `Done when every finding names a file, a step, and a concrete change, and anything deliberately slow is called out as such.`,
-	cadenceDays: 90,
-	applies: (signals) => signals.shape.ci.length > 0 ? void 0 : `no CI pipeline`
-});
-var images = survey({
-	id: `docker-image`,
-	title: `Slim the container image`,
-	icon: `box`,
-	description: `Layer order, build context and final size, what ships in the image that did not need to.`,
-	diagnosis: `Image size is paid on every pull and every cold start, and layer order decides how much of a build is cache hits.`,
-	goal: "Read this repository's Dockerfiles and report what makes the image larger or the build slower than it needs to be: layers ordered so that a source edit invalidates the dependency install, build-time toolchains left in the final stage, a build context that ships the whole repository, and package caches never cleaned. For each, cite the file and line, and name the change. Do not rewrite the Dockerfiles: an image that fails to build is a much worse problem than one that is larger than ideal.",
-	done: `Done when every finding cites a Dockerfile line and names the change, with the ones that would need a base-image swap called out separately.`,
-	cadenceDays: 90,
-	applies: (signals) => signals.shape.dockerfiles.length > 0 ? void 0 : `no Dockerfile`
-});
-var CHORE_KINDS = [
-	{
-		kind: `carrying`,
-		label: `Carrying`,
-		caption: `a risk this repository is running today, someone else decides when it becomes urgent`
-	},
-	{
-		kind: `accruing`,
-		label: `Accruing`,
-		caption: `cheap now, expensive later, and always getting later`
-	},
-	{
-		kind: `drifting`,
-		label: `Drifting`,
-		caption: `the shape of the thing is diverging from the idea of it`
-	},
-	{
-		kind: `surveying`,
-		label: `Surveying`,
-		caption: `periodic reads with nothing measuring them, due because it has been that long`
-	}
-];
-var BOOK = [
-	security,
-	runtime,
-	dependencies,
-	deadCode,
-	testStrength,
-	bundleWeight,
-	frameworkIdiom,
-	documentation,
-	duplication,
-	libraries,
-	componentOverlap,
-	tailwindBypass,
-	patterns,
-	deprecated,
-	documentationDrift,
-	pipelines,
-	images
-];
-var KIND_ORDER = CHORE_KINDS.map(({ kind }) => kind);
-var CHORES = BOOK.toSorted((left, right) => KIND_ORDER.indexOf(left.kind) - KIND_ORDER.indexOf(right.kind));
-var choreById = (id) => CHORES.find((chore) => chore.id === id);
-//#endregion
-//#region node_modules/.pnpm/@intentic+constants@1.281.0/node_modules/@intentic/constants/dist/index.js
-var STATE_DIR = ".intentic";
-//#endregion
-//#region node_modules/.pnpm/@intentic+sandbox-contract@1.281.0/node_modules/@intentic/sandbox-contract/dist/policy/batch-runs.js
-var CONVERSATION_ID_MAX = 64;
-var batchConversationId = (kind, runId, item) => `${kind.prefix}-${runId}${item === void 0 ? `` : `-${item}`}`.slice(0, CONVERSATION_ID_MAX).replace(/[-_]+$/u, ``);
-var batchRunPrefix = (kind) => `${kind.prefix}-`;
-var batchRunsDir = (kind) => `${STATE_DIR}/${kind.runsDir}`;
-var batchRunDir = (kind, runId) => `${batchRunsDir(kind)}/${runId}`;
-var batchItemDir = (kind, runId, item) => item === void 0 ? batchRunDir(kind, runId) : `${batchRunDir(kind, runId)}/${item}`;
-var batchResultPath = (kind, runId, item) => `${batchItemDir(kind, runId, item)}/result.json`;
-var parseBatchFile = (text, shape) => {
-	try {
-		const parsed = JSON.parse(text);
-		return typeof parsed !== `object` || parsed === null ? void 0 : shape(parsed);
-	} catch {
-		return;
-	}
-};
-//#endregion
-//#region src/runs.ts
-var KIND = {
-	runsDir: `records/chores/runs`,
-	prefix: `mt`,
-	scanRuns: 30
-};
-var RUNS_DIR = batchRunsDir(KIND);
-var SCAN_RUNS = KIND.scanRuns;
-batchRunPrefix(KIND);
-var conversationIdOf = (runId) => batchConversationId(KIND, runId);
-var resultPath = (runId) => batchResultPath(KIND, runId);
-var OUTCOMES = /* @__PURE__ */ new Set([
-	`acted`,
-	`reported`,
-	`clean`
-]);
-var parseManifest = (text) => parseBatchFile(text, (value) => {
-	const manifest = value;
-	const { runId, repo, chore } = manifest;
-	if (typeof runId !== `string` || typeof repo !== `string` || typeof chore !== `string`) return;
-	return {
-		createdAt: 0,
-		digest: ``,
-		headline: ``,
-		conversationId: conversationIdOf(runId),
-		...manifest,
-		runId,
-		repo,
-		chore
-	};
-});
-var parseResult = (text) => parseBatchFile(text, ({ outcome, summary }) => typeof outcome !== `string` || !OUTCOMES.has(outcome) ? void 0 : {
-	outcome,
-	summary: typeof summary === `string` ? summary : ``
-});
-var promotable = (runs, ledger) => {
-	const newest = /* @__PURE__ */ new Map();
-	for (const run of runs) {
-		const key = `${run.manifest.repo}|${run.manifest.chore}`;
-		if (run.result !== void 0 && !run.running && !newest.has(key)) newest.set(key, run);
-	}
-	return [...newest].flatMap(([key, run]) => ledger.has(key) && run.manifest.createdAt > (ledger.get(key) ?? -Infinity) ? [run] : []);
-};
-//#endregion
 //#region src/server/routes.ts
 var REPO_ROOT = `root`;
 var repoDir = (repo) => repo === REPO_ROOT ? `` : repo;
@@ -14125,29 +14968,31 @@ var bodyOf = async (request) => {
 		return;
 	}
 };
+/** Every repo's standing evidence, read once: what the views are served and what a scheduled chore's check decides on. */
+var choresReport = (deps) => async () => {
+	const asked = deps.signals.asked();
+	const cache = await deps.store.probes();
+	const repos = [];
+	for (const repo of [REPO_ROOT, ...await deps.repos()]) repos.push({
+		repo,
+		probes: Object.values(cache[repoDir(repo)] ?? {}),
+		signals: await deps.signals.of(repoDir(repo), asked)
+	});
+	return {
+		repos,
+		ledger: await deps.store.ledger(),
+		running: deps.runner.running().map(({ repo, id, askedAt, startedAt }) => ({
+			repo: repoId(repo),
+			id,
+			askedAt,
+			startedAt
+		})),
+		node: deps.node
+	};
+};
 var choresRoutes = (deps) => {
 	const knownRepo = async (repo) => repo === REPO_ROOT || (await deps.repos()).includes(repo);
-	const report = async () => {
-		const asked = deps.signals.asked();
-		const cache = await deps.store.probes();
-		const repos = [];
-		for (const repo of [REPO_ROOT, ...await deps.repos()]) repos.push({
-			repo,
-			probes: Object.values(cache[repoDir(repo)] ?? {}),
-			signals: await deps.signals.of(repoDir(repo), asked)
-		});
-		return {
-			repos,
-			ledger: await deps.store.ledger(),
-			running: deps.runner.running().map(({ repo, id, askedAt, startedAt }) => ({
-				repo: repoId(repo),
-				id,
-				askedAt,
-				startedAt
-			})),
-			node: deps.node
-		};
-	};
+	const report = choresReport(deps);
 	const probe = async (request) => {
 		const parsed = ChoreProbeRequestSchema.safeParse(await bodyOf(request));
 		if (!parsed.success) return refuse(400, `expected { repo, id }, with id one of ${PROBES.map((spec) => spec.id).join(`, `)}`);
@@ -14259,8 +15104,7 @@ var ReposSchema = object({ repos: array(string()) });
 var FilesFoundSchema = object({ files: number() });
 var CODE_FILES = `**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue,svelte,astro,py,go,rs,java,kt,kts,swift,rb,php,c,h,cc,cpp,cxx,hpp,cs,scala,dart,lua,sh}`;
 var PROMOTE_MS = 3e5;
-var activateServer = (host) => {
-	const api = host;
+var activateServer = (api) => {
 	const store = choresStore(api.workspaceRoot);
 	const repos = async () => ReposSchema.parse(await api.daemon.json(`/workspace/repos`)).repos;
 	const codeFiles = async (repo) => {
@@ -14302,13 +15146,18 @@ var activateServer = (host) => {
 		live: () => live,
 		log: api.log
 	});
-	api.routes.mount(choresRoutes({
+	const board = {
 		store,
 		runner,
 		signals,
 		repos,
 		log: api.log,
 		node: process.version
+	};
+	api.routes.mount(choresRoutes(board));
+	const due = api.checks.serve(CHORE_DUE, dueCheck({
+		root: api.workspaceRoot,
+		report: choresReport(board)
 	}));
 	const promotions = startPeriodic({
 		warmupMs: 0,
@@ -14326,6 +15175,7 @@ var activateServer = (host) => {
 	});
 	api.log(`probes sweep every ${TICK_MS / 6e4} minutes into ${join(api.workspaceRoot, `.intentic`, `records`, `chores`)}`);
 	return { deactivate: () => {
+		due.dispose();
 		promotions.dispose();
 		sweep.dispose();
 		files.dispose();

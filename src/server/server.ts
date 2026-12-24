@@ -2,10 +2,10 @@ import { join } from "node:path";
 import { startPeriodic } from "@intentic/base/async";
 import type { ExtensionServerApi, ServerActivation } from "@intentic/extension-api";
 import { z } from "zod";
-import type { MaintenanceServerApi } from "./api.ts";
+import { CHORE_DUE, dueCheck } from "./due-check.ts";
 import { createProbeRunner, TICK_MS, WARMUP_MS } from "./probe-runner.ts";
 import { createRunPromoter } from "./promoter.ts";
-import { choresRoutes } from "./routes.ts";
+import { choresReport, choresRoutes } from "./routes.ts";
 import { sharedChoreSignals } from "./signals.ts";
 import { choresStore } from "./store.ts";
 
@@ -29,10 +29,7 @@ const CODE_FILES = `**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue,svelte,astro,py,go,r
 // recent run.
 const PROMOTE_MS = 5 * 60_000;
 
-export const activateServer = (host: ExtensionServerApi): ServerActivation => {
-    // SAFETY: the host this runs in is at least 2.52.0 (`engines.intentic`), whose api carries the members api.ts types
-    // ahead of the published SDK.
-    const api = host as unknown as MaintenanceServerApi;
+export const activateServer = (api: ExtensionServerApi): ServerActivation => {
     const store = choresStore(api.workspaceRoot);
     const repos = async (): Promise<readonly string[]> => ReposSchema.parse(await api.daemon.json(`/workspace/repos`)).repos;
     // The search box's own file listing (a ripgrep walk in the daemon, tens of ms), not a walk in this process.
@@ -60,7 +57,9 @@ export const activateServer = (host: ExtensionServerApi): ServerActivation => {
         }
     });
     const runner = createProbeRunner({ root: api.workspaceRoot, store, exec: api.exec, repos, live: () => live, log: api.log });
-    api.routes.mount(choresRoutes({ store, runner, signals, repos, log: api.log, node: process.version }));
+    const board = { store, runner, signals, repos, log: api.log, node: process.version };
+    api.routes.mount(choresRoutes(board));
+    const due = api.checks.serve(CHORE_DUE, dueCheck({ root: api.workspaceRoot, report: choresReport(board) }));
 
     // At once, for a run that finished while this backend was down, then on a backstop for a file event nobody delivered.
     const promotions = startPeriodic({
@@ -84,6 +83,7 @@ export const activateServer = (host: ExtensionServerApi): ServerActivation => {
         // A probe already running finishes in the daemon's queue and is recorded by nobody; the next sweep finds it
         // stale and runs it again.
         deactivate: () => {
+            due.dispose();
             promotions.dispose();
             sweep.dispose();
             files.dispose();

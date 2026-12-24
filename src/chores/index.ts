@@ -2,7 +2,7 @@
 // extension's own since 2026-11-26, read by its views and its backend alike, so the two cannot disagree. It came from
 // @intentic/sandbox-contract's `chores` subpath, which keeps a frozen copy for extensions built against it until
 // extension API 3.0.0; nothing here reads that copy.
-export { CHORE_KINDS, CHORES, choreAutomationPrompt, choreById, chorePrompt, repoLabel, repoName } from "./chores.ts";
+export { CHORE_KINDS, CHORES, choreById, chorePrompt, repoLabel, repoName } from "./chores.ts";
 export type { Chore, ChoreContext, ChoreFinding, ChoreKind, ChoreKindSpec, ChoreStance } from "./chores.ts";
 export { bucketOf, digestOf } from "./digest.ts";
 export { PROBES, probeSpec } from "./probes.ts";

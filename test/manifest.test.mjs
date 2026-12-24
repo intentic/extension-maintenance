@@ -54,8 +54,7 @@ test(`the agent contribution is a Claude Code plugin`, async (t) => {
 });
 
 /* The code chores' templates moved here from the sandbox's own catalogue (2026-11-26): every chore this extension's book
-   (src/chores) schedules has one, filed as a chore and offered one-click, on the book's own schedule. The prompt text is
-   not compared here; scripts/chore-templates.mjs rewrites them from the book. */
+   (src/chores) schedules has one, filed as a chore and offered one-click, on the book's own schedule. */
 test(`every chore the book schedules has a template, as a one-click chore on the book's schedule`, async () => {
     const { CHORES } = await import(`../src/chores/index.ts`);
     const templates = new Map((manifest.contributes?.automationTemplates ?? []).map((template) => [template.id, template]));
@@ -65,7 +64,22 @@ test(`every chore the book schedules has a template, as a one-click chore on the
         assert.deepEqual(template.trigger, { kind: `schedule`, cron: chore.automation.cron });
         assert.equal(template.chore, true);
         assert.equal(template.offer, `create`);
+        // The board's verdict wakes it, not a measurement of its own (2026-12-24).
+        assert.deepEqual(template.source, { kind: `chore-due`, chore: chore.id });
+        assert.equal(template.guard, undefined);
     }
+    assert.ok((manifest.contributes?.watchKinds ?? []).some((kind) => kind.id === `chore-due`));
+});
+
+test(`the manifest's chore templates are the book's, word for word`, async () => {
+    const { bookTemplates } = await import(`../scripts/chore-templates.mjs`);
+    const book = bookTemplates();
+    const ids = new Set(book.map((template) => template.id));
+    assert.deepEqual(
+        (manifest.contributes?.automationTemplates ?? []).filter((template) => ids.has(template.id)),
+        book,
+        `run \`node scripts/chore-templates.mjs\``,
+    );
 });
 
 /* The two the book cannot measure: an agent's diff after its turn, and the fleet's own session history. */

@@ -1,5 +1,5 @@
 import type { HostQuery } from "@intentic/extension-api";
-import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract";
+import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import { type ChoresReport, ChoresReportSchema } from "./chores";
 import { host } from "./host";
 import { parseManifest, parseResult, resultPath, type RunManifest, type RunResult, RUNS_DIR, SCAN_RUNS } from "./runs";

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import type { Exec, ExecResult } from "./api.ts";
+import type { ExecResult } from "@intentic/extension-api/runtime";
+import type { Exec } from "./probe-runner.ts";
 
 // The exec door as the daemon answers it, run on this machine instead: the command as given (never a shell of its own),
 // the daemon's environment with the request's laid over it, each stream kept to `outputBytes` and marked truncated past

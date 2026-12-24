@@ -99,7 +99,7 @@ watch(busyHere, (running, was) => {
     }
 });
 
-const liveAgent = computed(() => (run?.running === true ? run.manifest.conversationId : undefined));
+const liveAgent = computed(() => (run?.running === true ? run.conversationId : undefined));
 
 // Undefined while a turn is live, or on a clear row whose headline already states the answer.
 const answer = computed(() => (liveAgent.value === undefined && verdict.state !== `clear` ? choreAnswer(verdict) : undefined));
@@ -308,7 +308,12 @@ watch(
                     <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-subtle">
                         <StatusBadge :variant="runTone.variant" :label="runTone.label" size="xs" />
                         <span>{{ timeAgo(run.manifest.createdAt) }}</span>
-                        <button type="button" class="cursor-pointer underline hover:text-content" @click="emit(`open`, run.manifest.conversationId)">
+                        <button
+                            v-if="run.conversationId !== undefined"
+                            type="button"
+                            class="cursor-pointer underline hover:text-content"
+                            @click="emit(`open`, run.conversationId)"
+                        >
                             open the transcript
                         </button>
                     </div>

@@ -98,6 +98,7 @@ describe(`the backend`, () => {
             workspaceRoot: root,
             log: () => undefined,
             routes: { mount: () => undefined },
+            checks: { serve: () => disposable },
             daemon: { json: async (path: string) => (path === `/workspace/repos` ? { repos: [`app`] } : { files: 0 }) },
             workspace: {
                 onDidChangeFiles: (listener: (paths: readonly string[]) => void) => {

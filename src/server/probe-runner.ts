@@ -1,8 +1,8 @@
 import { join } from "node:path";
+import type { ExtensionServerApi } from "@intentic/extension-api";
 import { PROBES, type ProbeSpec } from "../chores/probes.ts";
 import type { ProbeId, ProbeResult, RunningProbe } from "../chores/schema.ts";
 import { WORKSPACE_ROOT_EXCLUDE_ENV } from "../chores/workspace-scope.ts";
-import type { Exec } from "./api.ts";
 import { REFERENCE_DIR } from "./signals.ts";
 import { type ChoresStore, isStale, probeOf } from "./store.ts";
 
@@ -11,6 +11,8 @@ import { type ChoresStore, isStale, probeOf } from "./store.ts";
 // the moment one starts (`api.events.onActivity`). A failure is recorded as a probe state, never thrown, and holds its
 // slot for an hour (store.ts, RETRY_MS), not the probe's own TTL. Moved from the daemon's chores/probe-runner.ts on
 // 2026-11-26; it ran in every daemon, gated on this extension being on, and now runs only where this backend does.
+
+export type Exec = ExtensionServerApi["exec"];
 
 // How often the sweep checks for expired measurements; frequent enough for a part-time sandbox to refresh.
 export const TICK_MS = 30 * 60_000;

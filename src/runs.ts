@@ -1,3 +1,4 @@
+import type { AgentSummary } from "@intentic/sandbox-contract/schemas/agents";
 import type { ChoreOutcome } from "./chores";
 import {
     type BatchRunKind,
@@ -30,6 +31,9 @@ export const runIdAt = (epochMs: number): string => batchRunIdAt(epochMs);
 export const conversationIdOf = (runId: string): string => batchConversationId(KIND, runId);
 export const runManifestPath = (runId: string): string => batchRunManifestPath(KIND, runId);
 export const resultPath = (runId: string): string => batchResultPath(KIND, runId);
+// What a scheduled wake is told to do: a file its automation's stored prompt can name, written by the check that wakes it
+// (server/due-check.ts) and written over by that chore's next.
+export const briefPath = (chore: string): string => `.intentic/records/chores/scheduled/${chore}.md`;
 
 export interface RunManifest {
     readonly runId: string;
@@ -38,7 +42,11 @@ export interface RunManifest {
     readonly chore: string;
     // Evidence the run started against, copied in at launch so the ledger can answer 'ran against THIS?' later.
     readonly digest: string;
-    readonly conversationId: string;
+    // The conversation a run pressed on the board opened. Absent on a scheduled run, whose wake has none yet when the
+    // check writes this; `conversationOf` finds it by the automation.
+    readonly conversationId?: string | undefined;
+    // The automation whose check wrote this run (server/due-check.ts). Absent on one pressed on the board.
+    readonly automation?: string | undefined;
     // What the row said when the turn started, readable months later without reconstructing evidence.
     readonly headline: string;
 }
@@ -56,12 +64,26 @@ const OUTCOMES = new Set<string>([`acted`, `reported`, `clean`]);
 export const parseManifest = (text: string): RunManifest | undefined =>
     parseBatchFile(text, (value) => {
         const manifest = value as Partial<RunManifest>;
-        const { runId, repo, chore } = manifest;
+        const { runId, repo, chore, automation } = manifest;
         if (typeof runId !== `string` || typeof repo !== `string` || typeof chore !== `string`) {
             return undefined;
         }
-        return { createdAt: 0, digest: ``, headline: ``, conversationId: conversationIdOf(runId), ...manifest, runId, repo, chore };
+        const opened = automation === undefined ? { conversationId: conversationIdOf(runId) } : {};
+        return { createdAt: 0, digest: ``, headline: ``, ...opened, ...manifest, runId, repo, chore };
     });
+
+// The conversation a run is worked in. A scheduled run's is the first of its automation's that the model answered after
+// the check wrote the run; several runs share it, one per repository the chore was due in.
+export const conversationOf = (manifest: RunManifest, roster: readonly AgentSummary[]): AgentSummary | undefined => {
+    const { automation, conversationId, createdAt } = manifest;
+    if (automation === undefined) {
+        return roster.find((agent) => agent.id === conversationId);
+    }
+    const workedAt = (agent: AgentSummary): number => agent.answeredAt ?? agent.updatedAt;
+    return roster
+        .filter((agent) => agent.origin?.automationId === automation && workedAt(agent) >= createdAt)
+        .toSorted((left, right) => workedAt(left) - workedAt(right))[0];
+};
 
 // No result (still running, or the turn died) and an unrecognised outcome both read as undefined; the panel falls back
 // to the fleet's live status rather than guessing.

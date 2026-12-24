@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { probeSpec } from "../chores/probes.ts";
 import type { ProbeResult } from "../chores/schema.ts";
-import type { Exec } from "./api.ts";
-import { createProbeRunner, runProbe } from "./probe-runner.ts";
+import { createProbeRunner, type Exec, runProbe } from "./probe-runner.ts";
 import { choresStore } from "./store.ts";
 import { localExec } from "./testing.ts";
 

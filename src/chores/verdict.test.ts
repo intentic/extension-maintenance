@@ -755,6 +755,31 @@ describe(`every chore says what would make it due`, () => {
         }
     });
 
+    // The words said "a fifth of a percent" and "more than 5%" while the test was 5% or more (until 2026-12-24).
+    test(`the number in the words is the number the evidence is held to, the boundary included`, () => {
+        const duplicated = (percentage: number): ProbeResult => probe({ id: `jscpd`, facts: { id: `jscpd`, duplication: { percentage, clones: 1, top: [] } } });
+        const behind = (count: number): ProbeResult =>
+            probe({
+                id: `outdated`,
+                facts: { id: `outdated`, packages: Array.from({ length: count }, (_, at) => ({ name: `p${at}`, current: `1.0.0`, latest: `1.0.1`, kind: `patch` as const, section: `dependencies` })) },
+            });
+        const cases = [
+            { chore: `duplication`, words: `5% of the scanned tree or more`, at: duplicated(5), under: duplicated(4.9) },
+            { chore: `dependencies-outdated`, words: `20 or more are behind`, at: behind(20), under: behind(19) },
+            {
+                chore: `bundle-weight`,
+                words: `50% or more`,
+                at: bundleProbe([chunk(`a.js`, 50), chunk(`b.js`, 25), chunk(`c.js`, 25)]),
+                under: bundleProbe([chunk(`a.js`, 49), chunk(`b.js`, 26), chunk(`c.js`, 25)]),
+            },
+        ];
+        for (const { chore, words, at, under } of cases) {
+            expect(verdictFor(withProbes([at]), chore), chore).toMatchObject({ state: `due`, chore: { criterion: expect.stringContaining(words) as string } });
+            expect(verdictFor(withProbes([under]), chore).state, chore).toBe(`clear`);
+        }
+        expect(verdictFor(withProbes([duplicated(5)]), `duplication`).chore.description).toContain(`5% of the tree`);
+    });
+
     test(`the criterion reaches the prompt, so the agent can tell us the rule was wrong`, () => {
         const due = verdictFor(report({ repos: [{ repo: `app`, probes: [auditProbe([`left-pad`])], signals: signals() }] }), `security-advisories`);
         expect(due.prompt).toContain(due.chore.criterion);

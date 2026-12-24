@@ -1,7 +1,6 @@
 import { assessReport, type ChoreVerdict, ledgerKey, unseenVerdicts } from "./chores";
 import type { ViewBadge } from "@intentic/extension-api";
 import { sandboxLedger, sandboxPoll } from "@intentic/extension-api";
-import { STATE_DIR } from "@intentic/sandbox-contract";
 import { choresReportQuery } from "./choresQuery";
 import { host } from "./host";
 
@@ -14,7 +13,7 @@ import { host } from "./host";
 
 // Last acknowledged digest per repo|chore, as a file so it survives reloads and syncs across browsers. New evidence
 // gets a new digest, so today's acknowledgement can't swallow tomorrow's.
-const seen = sandboxLedger(host, `${STATE_DIR}/records/chores/seen.json`);
+const seen = sandboxLedger(host, `.intentic/records/chores/seen.json`);
 
 // Module state, not the view's query: an unmounted view is never observed. Reads through the host's cache, sharing the
 // panel's own fetch; slow on purpose, matching how rarely probes refresh.

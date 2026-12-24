@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { ANY_RUN_PREFIX, conversationIdOf, parseManifest, parseResult, promotable, reportingClause, resultPath, runIdAt, summarySpans } from "./runs";
+import type { AgentSummary } from "@intentic/sandbox-contract/schemas/agents";
+import { ANY_RUN_PREFIX, conversationIdOf, conversationOf, parseManifest, parseResult, promotable, reportingClause, resultPath, runIdAt, summarySpans } from "./runs";
 
 describe(`run identity`, () => {
     test(`a run's conversation id is derived from its run id and carries the fleet prefix`, () => {
@@ -19,6 +20,22 @@ describe(`run identity`, () => {
     });
 });
 
+describe(`whose conversation a run is`, () => {
+    const agent = (id: string, answeredAt: number, automationId?: string): AgentSummary =>
+        ({ id, answeredAt, updatedAt: 9_000, ...(automationId === undefined ? {} : { origin: { automationId, provider: `watch` } }) }) as AgentSummary;
+    const run = { runId: `r1`, createdAt: 2_000, repo: `app`, chore: `dead-code`, digest: `abc`, headline: `h` };
+
+    test(`one pressed on the board is the one it opened`, () => {
+        expect(conversationOf({ ...run, conversationId: `mt-r1` }, [agent(`mt-r0`, 3_000), agent(`mt-r1`, 3_000)])?.id).toBe(`mt-r1`);
+    });
+
+    test(`a scheduled one is its automation's first wake after the check, not last night's, tomorrow's or another automation's`, () => {
+        const roster = [agent(`tomorrow`, 5_000, `nightly`), agent(`tonight`, 3_000, `nightly`), agent(`last-night`, 1_000, `nightly`), agent(`other`, 2_500, `weekly`)];
+        expect(conversationOf({ ...run, automation: `nightly` }, roster)?.id).toBe(`tonight`);
+        expect(conversationOf({ ...run, automation: `gone` }, roster)).toBeUndefined();
+    });
+});
+
 describe(`reading what is on disk`, () => {
     const manifest = { runId: `r1`, createdAt: 5, repo: `app`, chore: `dead-code`, digest: `abc`, conversationId: `mt-r1`, headline: `3 files` };
 
@@ -30,6 +47,11 @@ describe(`reading what is on disk`, () => {
         expect(parseManifest(`{"createdAt":5}`)).toBeUndefined();
         expect(parseManifest(`not json`)).toBeUndefined();
         expect(parseManifest(`{"runId":"r1","repo":"app","chore":"dead-code"}`)).toMatchObject({ createdAt: 0, digest: ``, conversationId: `mt-r1` });
+    });
+
+    // Its check wrote it before the automation's conversation existed.
+    test(`a scheduled manifest names its automation and no conversation`, () => {
+        expect(parseManifest(`{"runId":"r1","repo":"app","chore":"dead-code","automation":"nightly"}`)?.conversationId).toBeUndefined();
     });
 
     test(`a result carries the outcome and the agent's own summary`, () => {

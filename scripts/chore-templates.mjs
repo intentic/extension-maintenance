@@ -1,20 +1,28 @@
 #!/usr/bin/env node
 // Writes the code chores' automation templates into intentic-extension.json from this extension's chores book
 // (src/chores, read as TypeScript by Node's own type stripping): one template per chore the book says is worth running
-// unattended, its prompt the book's own. The sandbox computed these itself until 2026-11-26; now they are this
+// unattended. Each wakes on the board's own verdict (the `chore-due` watch kind, src/server/due-check.ts), which writes
+// what to do into the file the prompt names. The sandbox computed these itself until 2026-11-26; now they are this
 // extension's, offered while it is on, and static in the manifest so the daemon reads them like any extension's. Every
 // other template (the two chores the book cannot measure, review-agent-work and dreaming-session) is left as it is. Run
 // it after changing the book; `--check` writes nothing and exits 1 when the manifest differs from it.
 import { readFile, writeFile } from "node:fs/promises";
-import { CHORES, choreAutomationPrompt } from "../src/chores/index.ts";
+import { CHORES } from "../src/chores/index.ts";
+import { briefPath } from "../src/runs.ts";
 
 const MANIFEST = new URL("../intentic-extension.json", import.meta.url);
 
+const prompt = (chore) =>
+    `${chore.title} wherever the Maintenance board says it is due.\n\n` +
+    `The board wrote one brief for each repository it is due in into ${briefPath(chore.id)}. Read that file whole, then work through its ` +
+    `briefs in order, one repository at a time. Each brief ends with a file to write your conclusion into: write it before you start ` +
+    `the next brief, because that file is what tells the board the chore was done there.\n\n` +
+    `Skip a brief whose conclusion is already written. If all of them are, or the file is missing, nothing is due: say so and stop.`;
+
 /** The book's scheduled chores, as the templates the composer offers. */
 export const bookTemplates = () =>
-    CHORES.flatMap((chore) => {
-        const prompt = choreAutomationPrompt(chore);
-        return chore.automation === undefined || prompt === undefined
+    CHORES.flatMap((chore) =>
+        chore.automation === undefined
             ? []
             : [
                   {
@@ -24,14 +32,14 @@ export const bookTemplates = () =>
                       icon: chore.icon,
                       trigger: { kind: "schedule", cron: chore.automation.cron },
                       description: chore.description,
-                      guard: chore.automation.guard,
-                      prompt,
+                      source: { kind: "chore-due", chore: chore.id },
+                      prompt: prompt(chore),
                       note: chore.automation.note,
                       offer: "create",
                       chore: true,
                   },
-              ];
-    });
+              ],
+    );
 
 const main = async () => {
     const manifest = JSON.parse(await readFile(MANIFEST, "utf8"));

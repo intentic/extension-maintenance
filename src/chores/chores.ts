@@ -1,10 +1,8 @@
 import type { Advisory, ChoreSignals, OutdatedPackage, ProbeId, ProbeResult } from "./schema.ts";
 import { plural, sizeLabel } from "@intentic/base/format";
 import { bucketOf, digestOf } from "./digest.ts";
-import { AUDIT_COMMAND } from "./probes.ts";
 import { CHORE_INVARIANTS, composeAsk, REPORT_INVARIANTS, TRIAGE_NOTE } from "./prompt.ts";
 import { componentStem, frameworksOf, idiomRule, normalizePath, UI_FRAMEWORKS, usesTailwind } from "./stack.ts";
-import { WORKSPACE_ROOT_JSCPD_EXCLUDE_ARG } from "./workspace-scope.ts";
 
 // Routine maintenance a repo is owed, surfaced only as events: a chore's `digest` is built from the identities of what
 // changed, not a count, so ordinary drift never rebadges. Thresholds are leader-relative, not a per-repo tuned number.
@@ -64,15 +62,11 @@ export interface Chore {
     // Named rather than inferred from an empty `needs`: a survey has no measurement, and the panel says which kind of
     // row this is.
     readonly survey?: true;
-    // Wakes on a clock, unattended, so it carries a guard (a shell one-liner, exits non-zero to skip) instead of a
-    // finding.
+    // Offered as an automation too: when it wakes, and the line under the offer. What it then runs is what the board says
+    // is due (server/due-check.ts), so it measures nothing of its own.
     readonly automation?: {
         readonly cron: string;
-        readonly guard: string;
         readonly note: string;
-        readonly report: string;
-        // How the woken turn is told what it is looking at, in place of a finding.
-        readonly woke: string;
     };
     readonly assess: (context: ChoreContext) => ChoreFinding | undefined;
     // The prompt's three parts: `diagnosis` explains the numbers, `goal` is the shape to move toward (never a design),
@@ -83,12 +77,6 @@ export interface Chore {
 }
 
 const DAY_MS = 86_400_000;
-
-// Where a scheduled chore's guard leaves its report; under /tmp since these feed a turn moments later, not kept.
-const AUDIT_REPORT = `/tmp/intentic-chore-audit.json`;
-const KNIP_REPORT = `/tmp/intentic-chore-knip.json`;
-const JSCPD_DIR = `/tmp/intentic-chore-jscpd`;
-const JSCPD_REPORT = `${JSCPD_DIR}/jscpd-report.json`;
 
 // How a repo is named to a person or an agent; "root" (the wire id for the workspace's own repo) reads as a real
 // directory name to an agent, so it is spelled out here once rather than at every call site.
@@ -141,15 +129,7 @@ const security: Chore = {
     cadenceMs: 0,
     automation: {
         cron: `0 4 * * *`,
-        guard:
-            `{ ${AUDIT_COMMAND}; } > ${AUDIT_REPORT}; ` +
-            `[ "$(jq -s '[.[] | .metadata.vulnerabilities? // empty | (.high // 0) + (.critical // 0)] | add // 0' ${AUDIT_REPORT} 2>/dev/null || echo 0)" -gt 0 ]`,
         note: `nightly · high + critical only`,
-        report: AUDIT_REPORT,
-        woke:
-            `pnpm audit's report for this workspace is in ${AUDIT_REPORT}, a stream of JSON documents (read it with \`jq -s\`): pnpm's own ` +
-            `report first, then for each package the workspace leaves out a \`{"standalone": dir}\` line and that package's report. ` +
-            `It woke you because it carries a high or critical advisory.`,
     },
     assess: (context) => {
         const facts = factsOf(context, `audit`);
@@ -205,7 +185,7 @@ const dependencies: Chore = {
     icon: `arrow-circle-up`,
     description: `How far behind the registry this tree has drifted, and which majors are waiting.`,
     kind: `accruing`,
-    criterion: `A dependency is a major version behind, or more than 20 are behind by any amount.`,
+    criterion: `A dependency is a major version behind, or ${OUTDATED_NOISE_FLOOR} or more are behind by any amount.`,
     applies: (signals) => (signals.shape.packageManifest ? undefined : `no package.json`),
     stance: `act`,
     needs: [`outdated`],
@@ -266,14 +246,7 @@ const deadCode: Chore = {
     cadenceMs: 14 * DAY_MS,
     automation: {
         cron: `0 3 * * *`,
-        // Two gates so a repo that never adopted knip reads differently from one that's clean; `pnpm exec` resolves the
-        // repo's own devDependency.
-        guard:
-            `pnpm exec knip --version >/dev/null 2>&1 || { echo "knip is not a devDependency of this repo"; exit 1; }; ` +
-            `pnpm exec knip --reporter json > ${KNIP_REPORT} && { echo "no dead code"; exit 1; }`,
         note: `nightly · wakes only on findings`,
-        report: KNIP_REPORT,
-        woke: `knip's findings for this workspace are in ${KNIP_REPORT} (JSON), and it woke you because there are some.`,
     },
     assess: (context) => {
         const facts = factsOf(context, `knip`);
@@ -313,27 +286,22 @@ const deadCode: Chore = {
 // Report-stance: most duplication shouldn't be removed (generated files, deliberate test repetition, lookalikes
 // with different owners); deciding which copies must change together is a design judgement no unattended agent should
 // make.
+// The floor is on the percentage, not "any clone at all" (which every repo has); below it the report is noise.
 const DUPLICATION_FLOOR = 5;
 
 const duplication: Chore = {
     id: `duplication`,
     title: `Find duplication worth collapsing`,
     icon: `clone`,
-    description: `Copy-paste that has grown past a fifth of a percent of the tree. Reports only, extracting is a design call.`,
+    description: `Copy-paste that has grown to ${DUPLICATION_FLOOR}% of the tree. Reports only, extracting is a design call.`,
     kind: `drifting`,
-    criterion: `jscpd reports more than 5% of the scanned tree duplicated.`,
+    criterion: `jscpd reports ${DUPLICATION_FLOOR}% of the scanned tree or more duplicated.`,
     stance: `report`,
     needs: [`jscpd`],
     cadenceMs: 30 * DAY_MS,
     automation: {
         cron: `0 3 * * 1`,
-        // Gated on the percentage, not "any clone at all" (which every repo has); below this the report is noise.
-        guard:
-            `pnpm dlx jscpd ${WORKSPACE_ROOT_JSCPD_EXCLUDE_ARG} --reporters json --output ${JSCPD_DIR} --min-lines 12 --threshold 100 . >/dev/null 2>&1; ` +
-            `[ "$(jq '.statistics.total.percentage // 0 | floor' ${JSCPD_REPORT} 2>/dev/null || echo 0)" -ge ${DUPLICATION_FLOOR} ]`,
-        note: `weekly · wakes above ${DUPLICATION_FLOOR}% duplication`,
-        report: JSCPD_REPORT,
-        woke: `jscpd's clone report for this workspace is in ${JSCPD_REPORT}, and it woke you because duplication is above ${DUPLICATION_FLOOR}%.`,
+        note: `weekly · wakes at ${DUPLICATION_FLOOR}% duplication or more`,
     },
     assess: (context) => {
         const facts = factsOf(context, `jscpd`);
@@ -463,7 +431,7 @@ const runtime: Chore = {
     icon: `bolt`,
     description: `Whether the Node this sandbox runs still receives security patches.`,
     kind: `carrying`,
-    criterion: `The Node release this sandbox runs is past its end-of-life date, or within 90 days of it.`,
+    criterion: `The Node release this sandbox runs is past its end-of-life date, or within ${EOL_HORIZON_MS / DAY_MS} days of it.`,
     applies: (signals) => (signals.shape.packageManifest ? undefined : `no package.json`),
     stance: `act`,
     needs: [],
@@ -588,7 +556,7 @@ const bundleWeight: Chore = {
     icon: `download`,
     description: `What the last build put on disk, and whether it arrives as one download or several.`,
     kind: `accruing`,
-    criterion: `A single asset is more than half of the build's total transfer size.`,
+    criterion: `A single asset is ${BUNDLE_SHARE_FLOOR}% or more of the build's total transfer size.`,
     applies: needsFramework,
     stance: `report`,
     needs: [`bundle`],
@@ -1016,23 +984,8 @@ export const CHORES: readonly Chore[] = BOOK.toSorted((left, right) => KIND_ORDE
 
 export const choreById = (id: string): Chore | undefined => CHORES.find((chore) => chore.id === id);
 
-// The prompt for one chore, built here rather than in the view, so the panel, the badge's tooltip and an
-// unattended automation all describe the same turn.
-// Same four parts as a finding-driven turn, with the guard's own report standing in for the finding, since at
-// 3am there is no verdict to quote. Workspace-wide: an automation's guard runs at the root with no repo argument to
-// scope it.
-export const choreAutomationPrompt = (chore: Chore): string | undefined =>
-    chore.automation === undefined
-        ? undefined
-        : composeAsk({
-              subject: `${chore.title} across this workspace.`,
-              why: `${chore.automation.woke} ${TRIAGE_NOTE}`,
-              diagnosis: chore.diagnosis,
-              goal: chore.goal,
-              invariants: chore.stance === `act` ? CHORE_INVARIANTS : REPORT_INVARIANTS,
-              done: chore.done,
-          });
-
+// The prompt for one chore, built here rather than in the view, so the panel, the badge's tooltip and an unattended
+// automation (server/due-check.ts) all describe the same turn.
 export const chorePrompt = (chore: Chore, finding: ChoreFinding, repo: string): string =>
     composeAsk({
         subject: `${chore.title} in ${repoLabel(repo)}.`,

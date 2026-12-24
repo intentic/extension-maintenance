@@ -24,6 +24,7 @@ this extension's backend measured rather than by a model's impression.
   which the owner puts on a rung of the model ladder in Sandbox ▸ Agent ▸ Jobs; the sandbox's own table held it until 2026-11-26,
   under the same id.
 - Carry a badge for what is due, and let a chore be snoozed without being forgotten.
+- Wake a scheduled chore on the board's own verdict, and take its result back into the ledger (src/server/due-check.ts).
 
 ## Key files
 
@@ -34,6 +35,8 @@ this extension's backend measured rather than by a model's impression.
 - [src/server/store.ts](src/server/store.ts): the probe cache and the ledger, and where they live.
 - [src/server/promoter.ts](src/server/promoter.ts): a finished chore run into the ledger, as its result lands, at
   activation, and on a five-minute backstop.
+- [src/server/due-check.ts](src/server/due-check.ts): what is due, as the condition the chores' automations wake on, and
+  the briefs such a wake works through.
 - [src/server/routes.ts](src/server/routes.ts): the three routes the views call.
 - [src/useChores.ts](src/useChores.ts): the book, assessed against the backend's report.
 - [src/runs.ts](src/runs.ts): a chore run's shape and its history.
@@ -73,6 +76,15 @@ classes and the model role this extension declares. A daemon older than that ref
 so such a sandbox keeps the previous version, which reads the daemon's own `GET /chores`. A daemon from 2026-11-26 on no
 longer serves that route, so the previous version shows an error there until it is updated to this one. A sandbox that
 never had this extension installed has no chore evidence to carry: the daemon's sweep never ran without it.
+
+**A chore run on a schedule is a run like any other** (2026-12-24). Each of the book's templates has a check this
+extension answers (`contributes.watchKinds`, `chore-due`): it passes where the board says the chore is due and nobody has
+answered that evidence yet, and writes one brief per repository, the one a press on the board sends, into
+`.intentic/records/chores/scheduled/<chore>.md`, each with a run of its own under `.intentic/records/chores/runs`.
+The turn works the briefs and writes each run's result, and the promoter takes those into the ledger, so the chore is no
+longer due in the morning. Until then a template measured again with a shell command of its own, at the workspace's root,
+and reported to nobody. An automation made from a template before that keeps the command and the prompt it was saved
+with: it runs as it did, and still reports to nobody until it is made again from the template.
 
 **The chores' automation templates are this extension's** (2026-11-26). The sandbox computed them from the book in its
 own catalogue and offered them only while this extension was on, by checking its id; now they are static in
@@ -143,7 +155,5 @@ installer: **bumping `engines` means opening the listing pull request in the sam
 The bundle inlines `@intentic/sandbox-contract` and `@intentic/extension-manifest` (and zod with them), since the host
 publishes only `vue`, `@tanstack/vue-query`, `@intentic/extension-api` and `@intentic/extension-ui` to an installed
 bundle. The backend bundle inlines everything it imports (the book, zod, yaml, `@intentic/base`): the backend host
-provides nothing but Node. The published `@intentic/extension-api` (1.431.0) carries extension API 2.48, so the two
-2.50 members the backend calls (`api.events.onActivity`, `api.exec`) are typed in src/server/api.ts; drop that block for
-the SDK's own types once a version with API 2.52 is published. Narrowing the routes this extension reads to a `wire.ts` of its own, the way `intentic/extension-logs`
-did, is the follow-up that makes it a version boundary rather than a coincidence.
+provides nothing but Node. Narrowing the routes this extension reads to a `wire.ts` of its own, the way
+`intentic/extension-logs` did, is the follow-up that makes it a version boundary rather than a coincidence.
