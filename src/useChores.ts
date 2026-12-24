@@ -1,9 +1,10 @@
 import { assessReport, type ChoreVerdict, CHORES } from "./chores";
 import type { ProbeId } from "./chores";
-import { useQuery, useQueryClient } from "@tanstack/vue-query";
+import { useQueryClient } from "@tanstack/vue-query";
 import { computed, ref, watch } from "vue";
 import { choresReportQuery } from "./choresQuery";
 import { host } from "./host";
+import { failureOf, settled } from "./reads";
 
 // One request (the backend's `GET /report`) carries every repository's cached probes and ledger; verdicts are computed
 // here in the browser, not the backend, so the rail badge and this panel share one computation and cannot disagree:
@@ -37,14 +38,14 @@ export function useChores() {
     // Unconfirmed clicks from this panel, shown before the backend confirms; cleared only by reconciliation.
     const asked = ref(new Map<string, number>());
 
-    const query = useQuery({
+    const read = api.sandbox.query({
         queryKey: reportKey,
-        enabled: computed(() => api.sandbox.reachable()),
         // Fast while measuring; reads the query's own state, not `measuring` (a cycle), OR'd with unconfirmed clicks.
         refetchInterval: (state) => (asked.value.size > 0 || (state.state.data?.running ?? []).length > 0 ? MEASURING_POLL_MS : POLL_MS),
         // Shared definition: this panel, the rail badge and the host's read-ahead all fill and read one entry.
         queryFn: () => choresReportQuery().queryFn(),
     });
+    const { query } = read;
 
     // The backend's list (truth, but a request late) plus this panel's unconfirmed clicks (instant, but a wish). A click
     // shows immediately, the backend's answer takes over, and an unconfirmed one expires rather than spinning forever.
@@ -139,9 +140,9 @@ export function useChores() {
         byRepo,
         // Includes this panel's unconfirmed clicks; a flat list, not a keyed set: rows only need a start time.
         measuring,
-        error: computed(() => query.error.value?.message),
-        // isPending, not isLoading: true even while `enabled` still gates the fetch on the sandbox handshake.
-        isPending: query.isPending,
+        error: failureOf(read),
+        // Waiting too while the sandbox handshake still holds the read.
+        loaded: computed(() => settled(read.loaded.value)),
         refresh: async (): Promise<void> => {
             await queryClient.invalidateQueries({ queryKey: reportKey.value });
         },

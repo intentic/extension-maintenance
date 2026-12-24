@@ -1,5 +1,4 @@
 import type { HostQuery } from "@intentic/extension-api";
-import { WorkspaceChildrenSchema } from "@intentic/sandbox-contract/schemas/workspace/workspace-tree";
 import { type ChoresReport, ChoresReportSchema } from "./chores";
 import { host } from "./host";
 import { parseManifest, parseResult, resultPath, type RunManifest, type RunResult, RUNS_DIR, SCAN_RUNS } from "./runs";
@@ -23,12 +22,12 @@ export interface StoredRun {
 const runsFn = async (): Promise<StoredRun[]> => {
     const api = host();
     // No runs directory yet is the ordinary first state, not an error.
-    const listing = await api.sandbox.json<unknown>(`/workspace/children?path=${encodeURIComponent(RUNS_DIR)}`).catch(() => undefined);
+    const listing = await api.sandbox.rpc.workspace.children({ path: RUNS_DIR }).catch(() => undefined);
     if (listing === undefined) {
         return [];
     }
-    const dirs = WorkspaceChildrenSchema.parse(listing)
-        .entries.filter((entry) => entry.type === `dir`)
+    const dirs = listing.entries
+        .filter((entry) => entry.type === `dir`)
         // Run ids are base-36 timestamps; reverse lexical sort is newest-first without reading any manifest.
         .toSorted((left, right) => right.path.localeCompare(left.path))
         .slice(0, SCAN_RUNS);

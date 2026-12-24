@@ -1,7 +1,6 @@
 import type { ChoreVerdict } from "./chores";
 import { runPickOf, StartedTurnSchema } from "@intentic/sandbox-contract/schemas/agent";
 import type { AgentSummary } from "@intentic/sandbox-contract/schemas/agents";
-import { AgentsListSchema } from "@intentic/sandbox-contract/schemas/agents-list";
 import type { AgentRunChoice } from "@intentic/extension-ui";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed } from "vue";
@@ -44,7 +43,7 @@ export function useRuns() {
         queryKey: agentsKey,
         enabled: computed(() => api.sandbox.reachable() && (runsQuery.data.value ?? []).length > 0),
         queryFn: async (): Promise<AgentSummary[]> =>
-            AgentsListSchema.parse(await api.sandbox.json(`/agents`)).agents.filter(
+            (await api.sandbox.rpc.agents.list()).agents.filter(
                 (agent) =>
                     agent.id.startsWith(ANY_RUN_PREFIX) ||
                     (runsQuery.data.value ?? []).some(({ manifest }) => manifest.automation !== undefined && manifest.automation === agent.origin?.automationId),

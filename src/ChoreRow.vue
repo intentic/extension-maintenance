@@ -253,8 +253,8 @@ watch(
         <template #below>
             <div class="@lg:px-2">
                 <!-- Expanded rows place the action summary above their evidence. -->
-                <div v-if="busyHere" class="mb-3 flex items-start gap-2 rounded-lg bg-info/10 px-3 py-2">
-                    <Icon name="spinner" spin class="mt-0.5 shrink-0 text-xs text-info" />
+                <div v-if="busyHere" class="mb-3 flex items-start gap-2 rounded-lg bg-info/10 px-3 py-2 text-xs">
+                    <Icon name="spinner" spin class="shrink-0 text-info" />
                     <!-- Always two lines: appending the caveat inline wrapped badly on narrower panes. -->
                     <span class="flex min-w-0 flex-col gap-0.5">
                         <span class="flex flex-wrap items-baseline gap-x-2">
@@ -266,8 +266,8 @@ watch(
                 </div>
 
                 <!-- Held until the row collapses, not faded on a timer, so a reader who looks away still finds it. -->
-                <div v-else-if="landed" class="mb-3 flex items-start gap-2 rounded-lg bg-success/10 px-3 py-2">
-                    <Icon name="check-circle" class="mt-0.5 shrink-0 text-xs text-success" />
+                <div v-else-if="landed" class="mb-3 flex items-start gap-2 rounded-lg bg-success/10 px-3 py-2 text-xs">
+                    <Icon name="check-circle" class="shrink-0 text-success" />
                     <!-- Same two-line shape as the strip above. -->
                     <span class="flex min-w-0 flex-col gap-0.5">
                         <span class="text-xs text-content">Re-measured just now.{{ landed.from === landed.to ? ` Nothing changed.` : `` }}</span>
